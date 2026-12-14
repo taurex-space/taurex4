@@ -3,3 +3,4 @@ sphinx==7.4.7
 sphinx-click==6.0.0
 myst_parser==3.0.1
 nbsphinx==0.9.6
+matplotlib>=3.8

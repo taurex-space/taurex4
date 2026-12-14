@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from urllib.request import urlretrieve
 
+import numpy as np
+
 
 EXOMOL_URLS = {
     "H2O": (
@@ -209,3 +211,150 @@ def build_emission_model(
         model.add_contribution(RayleighContribution())
     model.build()
     return {**context, "em": model}
+
+
+def build_differentiable_model(
+    nlayers: int = 30,
+    temperature: float = 950.0,
+    planet_radius: float = 1.05,
+    h2o_mix_ratio: float = 1e-3,
+    include_cia: bool = True,
+    include_rayleigh: bool = True,
+    download: bool = False,
+) -> dict[str, object]:
+    """Build a small transmission model for the differentiable notebooks.
+
+    Only water vapour is included, which keeps the JAX tracing and compilation
+    times short while still exercising absorption, Rayleigh scattering and CIA.
+
+    Parameters
+    ----------
+    nlayers:
+        Number of atmospheric layers.
+
+    temperature:
+        Isothermal temperature in kelvin.
+
+    planet_radius:
+        Planet radius in Jupiter radii.
+
+    h2o_mix_ratio:
+        Constant water mixing ratio.
+
+    include_cia:
+        Whether to add H2-H2 and H2-He collision induced absorption.
+
+    include_rayleigh:
+        Whether to add Rayleigh scattering.
+
+    download:
+        Download the ExoMol and HITRAN example data if it is missing.
+
+    Returns
+    -------
+    dict:
+        The model under ``"tm"`` and the components that built it.
+
+    """
+    ensure_opacity_data(download=download)
+
+    from taurex.chemistry import ConstantGas
+    from taurex.chemistry import TaurexChemistry
+    from taurex.contributions import AbsorptionContribution
+    from taurex.contributions import CIAContribution
+    from taurex.contributions import RayleighContribution
+    from taurex.model import TransmissionModel
+    from taurex.planet import Planet
+    from taurex.pressure import SimplePressureProfile
+    from taurex.stellar import BlackbodyStar
+    from taurex.temperature import Isothermal
+
+    pressure = SimplePressureProfile(
+        nlayers=nlayers, atm_min_pressure=1e-4, atm_max_pressure=1e5
+    )
+    temperature_profile = Isothermal(T=temperature)
+    chemistry = TaurexChemistry(fill_gases=["H2", "He"], ratio=0.1756)
+    chemistry.addGas(ConstantGas("H2O", mix_ratio=h2o_mix_ratio))
+    planet = Planet(planet_mass=0.74, planet_radius=planet_radius)
+    star = BlackbodyStar(temperature=6117, radius=1.16)
+
+    model = TransmissionModel(
+        planet=planet,
+        temperature_profile=temperature_profile,
+        chemistry=chemistry,
+        star=star,
+        pressure_profile=pressure,
+    )
+    model.add_contribution(AbsorptionContribution())
+    if include_rayleigh:
+        model.add_contribution(RayleighContribution())
+    if include_cia:
+        model.add_contribution(CIAContribution(cia_pairs=["H2-H2", "H2-He"]))
+    model.build()
+    model.initialize_profiles()
+
+    return {
+        "tm": model,
+        "planet": planet,
+        "star": star,
+        "iso_t": temperature_profile,
+        "press": pressure,
+        "chemistry": chemistry,
+    }
+
+
+def build_synthetic_observation(
+    model,
+    wavelength: np.ndarray | None = None,
+    noise_level: float = 3e-5,
+    seed: int = 42,
+):
+    """Generate a synthetic observation with the observation's own binner.
+
+    The data are generated through ``observation.create_binner()``, which is
+    the same binner the optimizer and the differentiable atmosphere use. This
+    matters when comparing the NumPy and JAX spectra: generating the data with a
+    different binner introduces a percent-level mismatch even though the
+    underlying model is identical.
+
+    Parameters
+    ----------
+    model:
+        The forward model, evaluated at its current parameters.
+
+    wavelength:
+        Observation wavelengths in microns. A 1.1-2.2 micron grid with 18 bins
+        is used by default.
+
+    noise_level:
+        Gaussian noise standard deviation added to the binned spectrum.
+
+    seed:
+        Seed for the noise realisation.
+
+    Returns
+    -------
+    observation, clean_spectrum:
+        The :class:`~taurex.data.spectrum.array.ArraySpectrum` and the noiseless
+        binned spectrum it was generated from.
+
+    """
+    from taurex.data.spectrum.array import ArraySpectrum
+
+    if wavelength is None:
+        wavelength = np.logspace(np.log10(1.1), np.log10(2.2), 18)
+
+    initial = np.column_stack(
+        [
+            wavelength,
+            np.full_like(wavelength, 0.015),
+            np.full_like(wavelength, noise_level),
+        ]
+    )
+    observation = ArraySpectrum(spectrum=initial)
+    binner = observation.create_binner()
+    _, clean, _, _ = binner.bin_model(model.model(wngrid=observation.wavenumberGrid))
+    clean = np.ravel(clean)
+    rng = np.random.default_rng(seed)
+    observation._obs_spectrum[:, 1] = clean + rng.normal(0.0, noise_level, clean.shape)
+    return observation, clean

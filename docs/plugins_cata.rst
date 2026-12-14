@@ -5,31 +5,14 @@
 Plugins Catalogue
 =================
 
-.. versionadded:: 3.1
+.. note::
 
-Here is a list of plugins that can be installed to give
-TauREx 4 new features and components. Plugins are usually hosted on PyPi
-and may have precompiled binary wheels for Windows, MacOS and/or manylinux
+   The plugin catalogue is shared with TauREx 3 and is maintained upstream:
+   `TauREx 3 plugin catalogue <https://taurex3.readthedocs.io/en/latest/plugins_cata.html>`_.
 
+   In TauREx 4 the multimodel forward models and the PCQ
+   ``PyMieScattGridExtinction`` contribution are built in and do not need a
+   plugin; see :ref:`usermodel`.
 
-
-+------------------+--------------------------------------------------+------+--------+-------+-----------+
-| Name             | Description                                      | PyPi | Wheels |       |           |
-+==================+==================================================+======+========+=======+===========+
-|                  |                                                  |      | Win64  | MacOS | manylinux |
-+------------------+--------------------------------------------------+------+--------+-------+-----------+
-| acepython        | Equilibrium chemistry using ACE                  | ✔    | ✔      | ✔     | ✔         |
-+------------------+--------------------------------------------------+------+--------+-------+-----------+
-| taurex_fastchem  | Equilibrium chemistry using FastChem             | ✔    | ✔      | ✔     | ✔         |
-+------------------+--------------------------------------------------+------+--------+-------+-----------+
-| taurex_ggchem    | Equilibrium chemistry using GGChem               | ✔    | ✔      | ✔     | ✔         |
-+------------------+--------------------------------------------------+------+--------+-------+-----------+
-| taurex_cuda      | CUDA-acceleration of forward models              | ✔    |        |       |           |
-+------------------+--------------------------------------------------+------+--------+-------+-----------+
-| taurex_dynesty   | Dynesty optimizer                                | ✔    | ✔      | ✔     | ✔         |
-+------------------+--------------------------------------------------+------+--------+-------+-----------+
-
-
-
-
-.. _acepython: http://pypi.org/projects/acepython
+The upstream catalogue lists the available plugins, their PyPI packages, and
+binary-wheel availability for Windows, macOS, and manylinux.

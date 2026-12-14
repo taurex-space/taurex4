@@ -102,8 +102,8 @@ html_theme_options = {
     "navigation_depth": 4,
     "includehidden": True,
     "titles_only": False,
-    "light_logo": "taurex4_logo.svg",
-    "dark_logo": "taurex4_logo.svg",
+    "light_logo": "taurex4_logo_small.png",
+    "dark_logo": "taurex4_logo_small.png",
 }
 
 # Add any paths that contain custom static files (such as style sheets) here,
@@ -111,7 +111,7 @@ html_theme_options = {
 # so a file named "default.css" will overwrite the builtin "default.css".
 html_static_path = ["_static"]
 
-html_favicon = "_static/taurex4_logo.svg"
+html_favicon = "_static/taurex4_logo_small.png"
 
 # Custom sidebar templates, must be a dictionary that maps document names
 # to template names.

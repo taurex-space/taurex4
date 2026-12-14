@@ -4,6 +4,11 @@
 ``[Instrument]``
 ================
 
+.. note::
+
+   Instrument noise models are shared with TauREx 3 and are documented upstream:
+   `TauREx 3 instrument reference <https://taurex3.readthedocs.io/en/latest/user/taurex/instrument.html>`_.
+
 This section deals with passing the forward model through
 some form of noise model.
 

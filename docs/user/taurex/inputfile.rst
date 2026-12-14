@@ -4,6 +4,13 @@
 Input File Format
 =================
 
+.. note::
+
+   The input-file format is shared with TauREx 3 and is documented upstream:
+   `TauREx 3 input-file reference <https://taurex3.readthedocs.io/en/latest/user/taurex/inputfile.html>`_.
+   TauREx 4 accepts the same files and adds the differentiable optimizer
+   options described in :ref:`differentiable`.
+
 
 Headers
 -------

@@ -4,6 +4,13 @@
 Quickstart
 ==========
 
+.. note::
+
+   The command-line workflow is shared with TauREx 3 and is documented upstream:
+   `TauREx 3 quickstart <https://taurex3.readthedocs.io/en/latest/user/taurex/quickstart.html>`_.
+   Swap the ``[Optimizer]`` section for the ``jax`` sampler to use the
+   differentiable backend; see :ref:`differentiable`.
+
 
 To get quickly up to speed lets try an example run using TauREx 4. We will be using the ``examples/parfiles/quickstart.par``
 file as a starting point and ``examples/parfiles/quickstart.dat`` as our observation. Copy these to a new folder somewhere.

@@ -2,6 +2,12 @@
 Overview
 ========
 
+.. note::
+
+   The architecture overview is shared with TauREx 3 and is maintained
+   upstream:
+   `TauREx 3 development overview <https://taurex3.readthedocs.io/en/latest/devel/overview.html>`_.
+
 TauREx 4 follows a simply philosophy:
 
     *I don't care how you do it, just give it to me!*

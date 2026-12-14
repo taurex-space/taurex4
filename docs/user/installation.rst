@@ -18,15 +18,10 @@ Install the released package with pip::
 
     pip install taurex
 
-The differentiable backend is an optional extra. It installs JAX and
-``blackjax``; the required ``numpyro`` and ``optax`` packages are already
-installed with TauREx::
-
-    pip install "taurex[differentiable]"
-
-On Python 3.10 the extra installs JAX but skips ``blackjax``, so the
-``laplace`` and ``nuts`` samplers are available and ``smc`` is not. Use Python
-3.11 or newer for ``smc``.
+The differentiable backend is part of the main install. JAX, ``numpyro``,
+and ``optax`` are installed with TauREx, and ``blackjax`` is installed on
+Python 3.11 or newer. On Python 3.10 the ``laplace`` and ``nuts`` samplers are
+available and ``smc`` is not. Use Python 3.11 or newer for ``smc``.
 
 To check the installation::
 
@@ -56,7 +51,6 @@ For development work, use either Poetry or a direct editable ``pip`` install.
 With Poetry::
 
     poetry install --with dev
-    poetry run pip install -e ".[differentiable]"
 
 With pip::
 
@@ -64,9 +58,9 @@ With pip::
     . .venv/bin/activate
     python -m pip install -e ".[test]"
     python -m pip install -e ".[lint]"
-    python -m pip install -e ".[differentiable]"
 
-The last command is only needed for the gradient-based optimizer.
+The differentiable backend is part of the main dependencies, so it is
+installed by both commands (with ``blackjax`` on Python 3.11 or newer).
 
 To verify the install::
 
@@ -97,8 +91,6 @@ Optional extras
 
 TauREx uses optional extras for features that are not needed by every run:
 
-- ``differentiable`` installs JAX and ``blackjax`` for the ``laplace``,
-  ``nuts``, and ``smc`` samplers.
 - ``multinest`` installs ``pymultinest`` for the MultiNest sampler.
 - ``biblio`` installs ``pybtex`` for bibliography output.
 - ``test`` and ``lint`` install the development tools.

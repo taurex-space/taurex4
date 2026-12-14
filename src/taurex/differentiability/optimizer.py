@@ -590,8 +590,8 @@ _NUMPYRO_MISSING = "\n".join(
         "",
         "Install it, then resubmit:",
         "    pip install numpyro",
-        "or install the plugin with its extra:",
-        "    pip install .[differentiable]",
+        "or reinstall TauREx, which depends on numpyro:",
+        "    pip install taurex",
         "",
         "There is no blackjax fallback: numpyro is the required sampler.",
         "Use sampler = laplace or sampler = smc if this install cannot",
@@ -2696,6 +2696,11 @@ class LaplaceOptimizer(Optimizer):
                     jax.jit(jax.grad(mode_objective), device=self.device)(u_map)
                 )
                 worst = int(np.argmax(np.abs(gradient_at_map)))
+                # The unconstrained vector carries the jitter after the physical
+                # parameters, and ``fit_names`` only names the latter.
+                worst_name = (
+                    self.fit_names[worst] if worst < self._n_physical else "jitter"
+                )
                 self.warning(
                     "The quasi-Newton fit reached its iteration limit after %d "
                     "steps with gradient norm %.3e, above the tolerance %.3e "
@@ -2703,7 +2708,7 @@ class LaplaceOptimizer(Optimizer):
                     self.iterations,
                     float(gradient_norm),
                     fit_tolerance,
-                    self.fit_names[worst],
+                    worst_name,
                     float(gradient_at_map[worst]),
                 )
 

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/taurex-space/taurex4/main/docs/_static/taurex4_logo.svg" alt="TauREx 4 logo" width="150">
+  <img src="https://raw.githubusercontent.com/taurex-space/taurex4/main/docs/_static/taurex4_logo.png" alt="TauREx 4 logo" width="150">
 </p>
 
 <h1 align="center">TauREx 4</h1>
@@ -70,15 +70,10 @@ Install the released package from [PyPI]:
 $ pip install taurex
 ```
 
-The differentiable backend is an optional extra. It installs JAX and
-`blackjax`; `numpyro` and `optax` are already required by TauREx 4:
-
-```console
-$ pip install "taurex[differentiable]"
-```
-
-`laplace` and `nuts` work on Python 3.10. The `smc` sampler needs Python 3.11
-or newer because `blackjax >= 1.7` does.
+The differentiable backend is part of the main install: JAX, `numpyro`,
+`optax`, and `blackjax` are required dependencies. `blackjax` needs Python
+3.11 or newer, so on Python 3.10 the `laplace` and `nuts` samplers work but
+the `smc` sampler is unavailable.
 
 For development, clone the repository and install it in editable mode:
 
@@ -124,6 +119,22 @@ Python library interface.
 - [Practical examples](https://taurex4.readthedocs.io/en/latest/user/practical_examples/index.html)
 - [Development guide](https://taurex4.readthedocs.io/en/latest/devel/index.html)
 - [Full API reference](https://taurex4.readthedocs.io/en/latest/api/modules.html)
+
+## Relationship to TauREx 3
+
+TauREx 4 is the current generation of the TauREx framework. It keeps the
+TauREx 3 program, component interfaces, parameter-file format, priors, bounds,
+and HDF5 output. The differentiable JAX backend and the `laplace`, `nuts`, and
+`smc` samplers are the additions in TauREx 4.
+
+Because the forward-model and program documentation is shared, it is maintained
+once, in TauREx 3:
+
+- TauREx 3 repository: <https://github.com/taurex-space/taurex3>
+- TauREx 3 documentation: <https://taurex3.readthedocs.io/>
+
+Use the TauREx 3 guides for the shared pipeline and the TauREx 4 pages for the
+differentiable retrieval features.
 
 ## Contributing
 

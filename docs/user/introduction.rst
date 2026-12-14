@@ -21,8 +21,11 @@ Carlo. The ``smc`` sampler also returns the Bayesian evidence. See
 :ref:`differentiable` for the parameter-file options and the Python interface.
 
 For a broader overview of the project, visit the `TauREx website
-<https://taurex.space/>`_. It also links to additional learning material,
-including an `interactive tutorial
+<https://taurex.space/>`_. The shared program and library are documented in
+TauREx 3: see the `TauREx 3 repository
+<https://github.com/taurex-space/taurex3>`_ and the `TauREx 3 documentation
+<https://taurex3.readthedocs.io/>`_. The TauREx website also links to additional
+learning material, including an `interactive tutorial
 <https://colab.research.google.com/drive/1RppsquYSrQeHdmjDrwgjrO7DuyQTgJ6O?usp=sharing>`_,
 blog posts such as `Learning TauREx in 5 minutes
 <https://taurex.space/blog/learning_taurex/>`_, and external resources like

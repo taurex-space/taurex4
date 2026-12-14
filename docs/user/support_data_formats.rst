@@ -4,6 +4,11 @@
 Supported Data Formats
 ======================
 
+.. note::
+
+   The supported formats are shared with TauREx 3 and are documented upstream:
+   `TauREx 3 data formats <https://taurex3.readthedocs.io/en/latest/user/support_data_formats.html>`_.
+
 
 Cross-sections
 ~~~~~~~~~~~~~~

@@ -457,10 +457,10 @@ uvloop = ["uvloop (>=0.15.2)"]
 name = "blackjax"
 version = "1.7.1"
 description = "Flexible and fast sampling in Python"
-optional = true
+optional = false
 python-versions = ">=3.11"
 groups = ["main"]
-markers = "python_version >= \"3.11\" and extra == \"differentiable\""
+markers = "python_version >= \"3.11\""
 files = [
     {file = "blackjax-1.7.1-py3-none-any.whl", hash = "sha256:be2c7f982f4ab3afef2dd5f075dae271023fdec3d9c5d8b599ba7f2f281524fa"},
     {file = "blackjax-1.7.1.tar.gz", hash = "sha256:5e15e5d574afc40d59cfcf2b7fb4561f24bfa7169d846209ecf2a3b3725cc519"},
@@ -4727,7 +4727,7 @@ files = [
     {file = "ruamel.yaml.clib-0.2.12-cp39-cp39-win_amd64.whl", hash = "sha256:040ae85536960525ea62868b642bdb0c2cc6021c9f9d507810c0c604e66f5a7b"},
     {file = "ruamel.yaml.clib-0.2.12.tar.gz", hash = "sha256:6c8fbb13ec503f99a91901ab46e0b07ae7941cd527393187039aec586fdfd36f"},
 ]
-markers = {main = "platform_python_implementation == \"CPython\" and extra == \"lint\" and python_version <= \"3.12\"", dev = "platform_python_implementation == \"CPython\" and python_version <= \"3.12\""}
+markers = {main = "platform_python_implementation == \"CPython\" and python_version <= \"3.12\" and extra == \"lint\"", dev = "platform_python_implementation == \"CPython\" and python_version <= \"3.12\""}
 
 [[package]]
 name = "safety"
@@ -5454,7 +5454,7 @@ files = [
     {file = "typing_extensions-4.13.2-py3-none-any.whl", hash = "sha256:a439e7c04b49fec3e5d3e2beaa21755cadbbdc391694e28ccdd36ca4a1408f8c"},
     {file = "typing_extensions-4.13.2.tar.gz", hash = "sha256:e6c81219bd689f51865d9e372991c540bda33a0379d5573cddb9a3a23f7caaef"},
 ]
-markers = {main = "python_version >= \"3.11\" and extra == \"differentiable\" or extra == \"differentiable\" and extra == \"lint\" or python_version == \"3.10\" and extra == \"lint\""}
+markers = {main = "extra == \"lint\" or python_version >= \"3.11\""}
 
 [[package]]
 name = "uri-template"
@@ -5789,7 +5789,6 @@ tests-strict = ["pytest (==4.6.0) ; python_version < \"3.10.0\" and python_versi
 
 [extras]
 biblio = ["pybtex"]
-differentiable = ["blackjax", "jax"]
 lint = ["black", "darglint", "flake8", "flake8-bandit", "flake8-bugbear", "flake8-docstrings", "flake8-rst-docstrings", "isort", "pep8-naming", "pre-commit", "pre-commit-hooks", "pyupgrade"]
 multinest = ["pymultinest"]
 test = ["coverage", "hypothesis", "pygments", "pytest"]
@@ -5797,4 +5796,4 @@ test = ["coverage", "hypothesis", "pygments", "pytest"]
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.10"
-content-hash = "894c7c30597217d73b8b2cc412b0b576432a1c1f58eed75b7b8324629283e4d9"
+content-hash = "0688df513a431169745782bc923daae32e0fecd6e36d33883905e65f36af89a2"

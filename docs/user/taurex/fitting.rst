@@ -4,6 +4,12 @@
 ``[Fitting]``
 =============
 
+.. note::
+
+   The ``[Fitting]`` section is shared with TauREx 3 and is documented upstream:
+   `TauREx 3 fitting reference <https://taurex3.readthedocs.io/en/latest/user/taurex/fitting.html>`_.
+   The same priors and bounds are reused by :ref:`differentiable`.
+
 This header deals with controlling the fitting procedure.
 
 The format for altering and controlling fitting parameters is of the form::

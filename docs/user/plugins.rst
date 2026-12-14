@@ -3,6 +3,11 @@
 Plugins
 =======
 
+.. note::
+
+   The plugin system is shared with TauREx 3 and is documented upstream:
+   `TauREx 3 plugin guide <https://taurex3.readthedocs.io/en/latest/user/plugins.html>`_.
+
 .. versionadded:: 3.1
 
 Inspired by Flask extensions, plugins are extra packages that add

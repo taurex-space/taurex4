@@ -16,7 +16,7 @@
 TauREx |version| - A differentiable exoplanet retrieval framework
 =================================================================
 
-.. image:: _static/taurex4_logo.svg
+.. image:: _static/taurex4_logo.png
     :align: center
     :height: 170
 
@@ -56,6 +56,18 @@ What is new in TauREx 4?
   ``smc`` optimizer keywords.
 - The ``smc`` sampler returns the Bayesian evidence alongside the posterior.
 - The same input files, fitting parameters, and output format as TauREx 3.
+
+-----------------------------------
+
+Relationship to TauREx 3
+
+TauREx 4 keeps the TauREx 3 program and component interfaces, so most of the
+user and development material is shared. That material is maintained once, in
+TauREx 3, and the pages in this guide link to it instead of keeping a copy.
+See :ref:`taurex3` for the details and for the official links.
+
+- `TauREx 3 repository <https://github.com/taurex-space/taurex3>`_
+- `TauREx 3 documentation <https://taurex3.readthedocs.io/>`_
 
 -----------------------------------
 

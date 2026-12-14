@@ -4,6 +4,12 @@
 Taurex 3 development guidelines
 ===============================
 
+.. note::
+
+   The development guidelines are shared with TauREx 3 and are maintained
+   upstream:
+   `TauREx 3 development guidelines <https://taurex3.readthedocs.io/en/latest/devel/guidelines.html>`_.
+
 Overview
 ---------
 

@@ -47,11 +47,10 @@ Install the package with development requirements:
 
 ```console
 $ poetry install --with dev
-$ poetry run pip install -e ".[differentiable]"
 ```
 
-The second command adds JAX and `blackjax` so the differentiable optimizer is
-available. If you do not need it, skip it.
+JAX and the differentiable backend are part of the main dependencies, so this
+also installs them.
 
 You can now run an interactive Python session,
 or the command-line interface:

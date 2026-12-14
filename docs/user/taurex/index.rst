@@ -6,6 +6,10 @@ This section documents the configuration and reference material for the
 standalone ``taurex`` program. If you are looking for a guided first run,
 start with :ref:`practical_examples`.
 
+Most of these sections are shared with TauREx 3 and link to the upstream
+reference. Only the differentiable optimizer and its samplers are new in
+TauREx 4; see :ref:`differentiable`.
+
 The program is accessed from the command line with::
 
     taurex
