@@ -23,7 +23,6 @@ are maintained once, upstream, and linked from here; see :ref:`taurex3` for the
     Supported Data Formats <support_data_formats>
     taurex Program Reference <taurex/index>
     MPI <mpi>
-    Plugins <plugins>
     Library <library/index>
 
 

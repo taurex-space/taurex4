@@ -167,7 +167,7 @@ Pretty cool. We're almost there. Lets save what we have now to file.
 Storage
 -------
 
-``Taurex3`` uses the HDF5_ format to store its state and results. We can accomplish this by
+TauREx 4 uses the HDF5_ format to store its state and results. We can accomplish this by
 using the ``-o`` output argument::
 
     taurex -i quickstart.par -o myfile.hdf5

@@ -1,7 +1,7 @@
 .. _coding-guide:
 
 ===============================
-Taurex 3 development guidelines
+TauREx 4 development guidelines
 ===============================
 
 .. note::
@@ -21,8 +21,8 @@ Development on TauREx 4 should be focused on building and improving the framewor
 New components (i.e. chemistries, profiles etc.) are generally not built directly
 into the TauREx 4 codebase.
 
-We recommend building new components as Plugins. You can refer to the :ref:`buildplugin`
-guide.
+New components can be added as custom Python classes and loaded through the
+``custom`` type; see :ref:`customtypes`.
 
 
 Documentation

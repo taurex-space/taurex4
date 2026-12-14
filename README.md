@@ -45,8 +45,8 @@ with gradient-based retrievals that are much cheaper than nested sampling.
 
 The framework lets you mix and match temperature profiles, pressure grids,
 chemistries, clouds, opacities, instruments, and forward models. New physics
-can be added as a plugin and used from the standalone program without changing
-the core code.
+can be added as a custom component and used from the standalone program
+without changing the core code.
 
 ## Highlights
 
@@ -57,8 +57,6 @@ the core code.
 - **Differentiable modelling.** `taurex.differentiability` re-expresses the
   transmission model in `jax.numpy`, JIT-compiles it, and fits it by gradient.
   The `smc` sampler also returns the Bayesian evidence.
-- **Plugins.** External packages can add components and optimizers through the
-  `taurex.plugins` entry point.
 - **Same interface.** Parameter files, priors, bounds, and the HDF5 output
   layout are shared with TauREx 3.
 
@@ -134,7 +132,8 @@ once, in TauREx 3:
 - TauREx 3 documentation: <https://taurex3.readthedocs.io/>
 
 Use the TauREx 3 guides for the shared pipeline and the TauREx 4 pages for the
-differentiable retrieval features.
+differentiable retrieval features. TauREx 4 does not support the TauREx 3
+external plugin ecosystem; see the [TauREx 3 plugin guide](https://taurex3.readthedocs.io/en/latest/user/plugins.html) for background.
 
 ## Contributing
 

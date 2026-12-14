@@ -21,5 +21,4 @@ Developers guide
     Retrieval Parameters <fittingparameters>
     Building Components <components>
     Mixins <mixins>
-    Plugins <plugins>
     Recipes <recipes>

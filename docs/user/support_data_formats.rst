@@ -18,8 +18,6 @@ Supported formats are:
 - ``.hdf5``, ``.h5`` New HDF5 format
 - ``.dat``,  ExoTransmit_ format
 
-More formats can be included through :ref:`plugins`
-
 .. tip::
 
     For opacities we recommend using hi-res cross-sections (R>7000)
@@ -29,16 +27,11 @@ More formats can be included through :ref:`plugins`
 K-Tables
 ~~~~~~~~
 
-.. versionadded:: 3.1
-
-
 Supported formats are:
 
 - ``.pickle`` *TauREx2* pickle format
 - ``.hdf5``, ``.h5`` petitRADTRANS HDF5 format
 - ``.kta``,  NEMESIS format
-
-More formats can be included through :ref:`plugins`
 
 
 Observation
@@ -49,8 +42,6 @@ are:
 
 - Text based 3/4-column data
 - ``.pickle`` Outputs from Iraclis_
-
-More formats can be included through :ref:`plugins`
 
 
 Cloud Grid Files
@@ -64,7 +55,7 @@ grids from HDF5 files. Each file must contain:
 - ``Qext`` or ``Qext_grid`` with shape ``(n_radius, n_wavenumber)``
 
 These files are external science data products rather than TauREx-native output
-files, but they can now be used directly without installing a separate plugin.
+files, and they are read directly by the built-in contribution.
 
 
 Collisionally Induced Absorption

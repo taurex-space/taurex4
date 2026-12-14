@@ -7,8 +7,8 @@ Introduction
 TauREx (Tau Retrieval for Exoplanets) is a fully Bayesian inverse atmospheric
 retrieval framework. TauREx 4 is the current generation of the code. It can be
 used both as a standalone retrieval program and as a flexible Python library
-for atmospheric modelling. The design lets users mix and match components, plug
-in their own physics, chemistry, or models, and build workflows with as little
+for atmospheric modelling. The design lets users mix and match components, add
+their own physics, chemistry, or models, and build workflows with as little
 friction as possible.
 
 TauREx 4 keeps the TauREx 3 forward models, component interfaces, parameter-file

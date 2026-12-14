@@ -29,6 +29,19 @@ Where a TauREx 4 page keeps local content, it reflects the feature set that is
 actually available in TauREx 4. The upstream TauREx 3 page may describe
 additional TauREx 3 features that have not been ported to TauREx 4.
 
+TauREx 3 plugins
+----------------
+
+TauREx 4 does not support the external plugin ecosystem of TauREx 3. For
+background on plugins in TauREx 3, see:
+
+- `TauREx 3 plugin guide <https://taurex3.readthedocs.io/en/latest/user/plugins.html>`_
+- `TauREx 3 plugin development <https://taurex3.readthedocs.io/en/latest/devel/plugins.html>`_
+- `TauREx 3 plugin catalogue <https://taurex3.readthedocs.io/en/latest/plugins_cata.html>`_
+
+Capabilities that were provided by plugins have either been integrated into the
+TauREx 4 codebase or are not available.
+
 What TauREx 4 adds
 ------------------
 

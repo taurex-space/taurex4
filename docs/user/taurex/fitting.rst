@@ -33,12 +33,10 @@ For example, we can enable fitting of the planet radius using the ``fit`` option
 New-style priors
 ================
 
-.. versionadded:: 3.1
-
 The ``prior`` option allows you define a
 prior function for a particular fitting parameter. This replaces the older
 method by allowing for more control over what type of function to use.
-They are expandable with new ones implemented through plugins or custom code.
+They can be extended with new priors in custom code.
 
 Its syntax is very no similar to creating an object in python, for
 example to define a uniform prior of bounds 0.8--5.0 Jupiter masses
@@ -82,7 +80,7 @@ argument::
 Discovery
 =========
 
-Refer to the documentation or plugin documentation to find out what fitting parameters
+Refer to the documentation to find out what fitting parameters
 are available. You can pass your input file with the ``--fitparam`` option to list
 available parameters::
 

@@ -3,7 +3,7 @@
 Citation
 ========
 
-TauREx will output a bibliography at program finish for components used in a run (including plugins) or store a ``.bib``
+TauREx will output a bibliography at program finish for components used in a run or store a ``.bib``
 file when run with ``--bibtex filename.bib``. We also list references for components in the base TauREx 4 installation.
 
 

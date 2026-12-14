@@ -16,7 +16,7 @@ Headers
 -------
 
 The input file format is fairly simple to work with. The extension
-for Taurex3 input files is ``.par`` however this is generally not enforced by the code.
+for TauREx 4 input files is ``.par`` however this is generally not enforced by the code.
 The input is defined in various *headers*, with each header having variables that can be set::
 
     [Header]
@@ -145,8 +145,6 @@ The same pattern applies to ``model_type = multi_eclipse`` and
 
 Mixins
 ------
-
-.. versionadded:: 3.1
 
 :ref:`mixin` can be applied to any base component through the ``+``
 operator::
