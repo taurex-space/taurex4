@@ -16,8 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="https://taurex4.readthedocs.io/"><img src="https://img.shields.io/readthedocs/taurex4/latest.svg?label=Read%20the%20Docs" alt="Read the Docs"></a>
-  <a href="https://taurex-space.github.io/taurex4/"><img src="https://img.shields.io/badge/docs-%28dev%29-4f6d8a?style=flat-square" alt="docs (dev)"></a>
+  <a href="https://taurex-space.github.io/taurex4/"><img src="https://img.shields.io/badge/documentation-4f6d8a?style=flat-square" alt="documentation"></a>
   <a href="https://github.com/taurex-space/taurex4/actions?workflow=Tests"><img src="https://github.com/taurex-space/taurex4/workflows/Tests/badge.svg" alt="Tests"></a>
   <a href="https://app.codecov.io/gh/taurex-space/taurex4"><img src="https://codecov.io/gh/taurex-space/taurex4/branch/main/graph/badge.svg" alt="Codecov"></a>
 </p>

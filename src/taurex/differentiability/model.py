@@ -737,11 +737,18 @@ class FlatMiePlan(ContributionPlan):
         window = jnp.clip(
             jnp.minimum(p_right, high) - jnp.maximum(p_left, low), 0.0, None
         )
+        # A boundary that sits on a layer edge can leave a roundoff residual in
+        # a layer that is really outside the deck. The residual is tiny in log
+        # pressure, but it is multiplied by the density and the path length, so
+        # a 1e-16 overlap can still make the layer opaque. Drop overlaps that
+        # are negligible relative to the deck instead of treating them as a
+        # very thin cloud.
+        largest = jnp.max(window)
+        window = jnp.where(window > 1e-12 * largest, window, 0.0)
         # A deck that spans no layer at all leaves nothing to normalise by.
         # The numpy implementation raises there; a traced program cannot branch
         # on the value, so an empty window stays an empty window instead of
         # producing a NaN that would poison the gradient.
-        largest = jnp.max(window)
         window = window / jnp.where(largest == 0.0, jnp.ones_like(largest), largest)
 
         sigma = window[:, None] * read(values, "flat_mix_ratio")
