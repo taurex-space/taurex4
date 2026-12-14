@@ -67,10 +67,9 @@ Install the released package from [PyPI]:
 $ pip install taurex
 ```
 
-The differentiable backend is part of the main install: JAX, `numpyro`,
-`optax`, and `blackjax` are required dependencies. `blackjax` needs Python
-3.11 or newer, so on Python 3.10 the `laplace` and `nuts` samplers work but
-the `smc` sampler is unavailable.
+TauREx 4 requires Python 3.11 or newer. The differentiable backend is part of
+the main install: JAX, `numpyro`, `optax`, and `blackjax` are required
+dependencies.
 
 For development, clone the repository and install it in editable mode:
 

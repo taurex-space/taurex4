@@ -6,7 +6,6 @@ fit converges to the right place. Adding noise then checks that the error bars
 the Laplace approximation reports actually bracket the truth.
 """
 
-import importlib.util
 import sys
 
 import numpy as np
@@ -18,10 +17,6 @@ from taurex.differentiability import LaplaceOptimizer
 
 jax = pytest.importorskip("jax")
 jnp = jax.numpy
-requires_blackjax = pytest.mark.skipif(
-    importlib.util.find_spec("blackjax") is None,
-    reason="blackjax is not installed; the smc sampler requires Python 3.11+",
-)
 
 
 NAMES = ("planet_radius", "T", "H2O")
@@ -881,7 +876,6 @@ def test_smc_sampler_is_read_from_the_input_file():
     assert LaplaceOptimizer(num_samples=32).num_particles == 128
 
 
-@requires_blackjax
 def test_smc_recovers_a_one_parameter_posterior(taurex_model, observation):
     """Tempered SMC returns weighted draws around the injected parameter."""
     optimizer = LaplaceOptimizer(
@@ -926,7 +920,6 @@ def test_smc_recovers_a_one_parameter_posterior(taurex_model, observation):
     assert optimizer.log_evidence_error >= 0.0
 
 
-@requires_blackjax
 def test_smc_refreshes_the_resampled_particles_at_beta_one(taurex_model, observation):
     """The post-ladder refresh returns equally weighted, moved particles."""
     optimizer = LaplaceOptimizer(
@@ -986,7 +979,6 @@ def test_scout_proposal_components_are_a_defensive_mixture():
     assert np.all(weights > 0.0)
 
 
-@requires_blackjax
 def test_smc_builds_broad_components_from_the_scout(taurex_model, observation):
     """A scout run feeds broad components into the SMC proposal."""
     optimizer = LaplaceOptimizer(
@@ -1098,7 +1090,6 @@ def test_prior_density_in_unconstrained_space_is_normalised():
         assert integral == pytest.approx(1.0, abs=1e-5)
 
 
-@requires_blackjax
 def test_smc_multi_mode_integration(taurex_model, observation):
     """A multi-mode SMC run builds and uses the mixture proposal.
 
@@ -1145,7 +1136,6 @@ def test_smc_multi_mode_integration(taurex_model, observation):
     assert np.isfinite(optimizer.log_evidence)
 
 
-@requires_blackjax
 def test_smc_evidence_is_the_likelihood_of_a_flat_target(taurex_model, observation):
     """With a constant likelihood the evidence is just that constant.
 
@@ -1183,7 +1173,6 @@ def test_smc_evidence_is_the_likelihood_of_a_flat_target(taurex_model, observati
     assert optimizer.log_evidence == pytest.approx(expected, abs=0.5)
 
 
-@requires_blackjax
 def test_smc_handles_a_fitted_jitter(taurex_model, observation):
     """The extra jitter coordinate is drawn from its prior and carried through."""
     optimizer = LaplaceOptimizer(
@@ -1221,7 +1210,6 @@ def test_smc_handles_a_fitted_jitter(taurex_model, observation):
     assert np.isfinite(optimizer.log_evidence)
 
 
-@requires_blackjax
 def test_smc_polishes_a_moderate_proposal_without_tempering(taurex_model, observation):
     """A proposal below the shortcut ESS is resampled and polished, not tempered."""
     optimizer = LaplaceOptimizer(
@@ -1260,7 +1248,6 @@ def test_smc_polishes_a_moderate_proposal_without_tempering(taurex_model, observ
     assert np.all(np.isfinite(samples))
 
 
-@requires_blackjax
 def test_smc_fits_the_mode_with_adam_and_carries_the_metric(taurex_model, observation):
     """Adam replaces the quasi-Newton fit, and the particles supply the metric.
 
@@ -1306,7 +1293,6 @@ def test_smc_fits_the_mode_with_adam_and_carries_the_metric(taurex_model, observ
     assert abs(float(optimizer._median[0]) - truth[0]) < 0.02
 
 
-@requires_blackjax
 def test_smc_without_a_mode_fit_tempers_from_the_prior(taurex_model, observation):
     """``smc_fit = none`` skips the mode search and its gradient entirely.
 
@@ -1375,7 +1361,6 @@ def test_non_finite_log_likelihood_is_zero_weight_or_refused():
     )
 
 
-@requires_blackjax
 def test_smc_draws_weighted_quantiles_and_bands(taurex_model, observation):
     """The solution interface carries the SMC weights through to the output."""
     optimizer = LaplaceOptimizer(
@@ -1480,7 +1465,6 @@ def test_nuts_pilot_blends_the_laplace_covariance(taurex_model, observation):
     assert abs(float(optimizer._median[0]) - truth[0]) < 0.02
 
 
-@requires_blackjax
 def test_smc_pilot_blends_the_covariance(taurex_model, observation):
     """The pilot also seeds the prior-start SMC proposal and metric."""
     optimizer = LaplaceOptimizer(

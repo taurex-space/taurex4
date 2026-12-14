@@ -21,10 +21,10 @@ BASELINE_PATH = (
 
 CASES = ("default", "absorbing", "thin", "npoint")
 
-# The reference was generated with one NumPy version; CI's Python 3.10
-# resolves another, and platforms use different math libraries. That moves the
-# saturated spectra by up to ~2e-10 relative, so 1e-7 leaves headroom while
-# still catching any change to the model.
+# The reference was generated with one NumPy version; platforms use different
+# math libraries and NumPy builds. That moves the saturated spectra by up to
+# ~2e-10 relative, so 1e-7 leaves headroom while still catching any change to
+# the model.
 SPECTRUM_RTOL = 1e-7
 # Grids and the observation arrays are plain coordinate transforms.
 GRID_RTOL = 1e-12

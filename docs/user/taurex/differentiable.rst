@@ -19,11 +19,8 @@ run.
 Installation
 ------------
 
-The differentiable backend is installed with TauREx. JAX, ``numpyro``, and
-``optax`` are main dependencies, and ``blackjax`` is installed on Python 3.11
-or newer. The ``smc`` sampler needs ``blackjax >= 1.7``, which requires Python
-3.11 or newer. ``laplace`` and ``nuts`` work on Python 3.10; on Python 3.10
-``blackjax`` is not installed and ``smc`` is unavailable.
+The differentiable backend is installed with TauREx. JAX, ``numpyro``,
+``optax``, and ``blackjax`` are main dependencies.
 
 How the fit works
 -----------------

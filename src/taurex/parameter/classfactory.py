@@ -5,7 +5,6 @@
 import importlib.metadata
 import inspect
 import pathlib
-import sys
 import typing as t
 from types import ModuleType
 
@@ -13,21 +12,6 @@ from taurex.core import Singleton
 from taurex.log import Logger
 from taurex.mixin import Mixin
 from taurex.types import PathLike
-
-
-try:
-    EPType = importlib.metadata.EntryPoints
-except AttributeError:
-    EPType = t.Any
-
-
-def entry_points(*, group: str) -> EPType:  # type: ignore[name-defined]
-    """Wrapper for entry_points to support Python 3.8+ instead of 3.10+."""
-    if sys.version_info >= (3, 10):
-        return importlib.metadata.entry_points(group=group)
-    epg = importlib.metadata.entry_points()
-
-    return epg.get(group, [])
 
 
 class InputKeywordMethod(t.Protocol):
@@ -168,7 +152,7 @@ class ClassFactory(Singleton):
         plugins = {}
         failed_plugins = {}
 
-        plugins_entrypoint = entry_points(group="taurex.plugins")
+        plugins_entrypoint = importlib.metadata.entry_points(group="taurex.plugins")
 
         for entry_point in plugins_entrypoint:
             entry_point_name = entry_point.name

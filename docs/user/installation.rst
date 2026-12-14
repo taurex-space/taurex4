@@ -6,10 +6,9 @@
 Installation
 ============
 
-TauREx 4 requires Python 3.10 or newer. A virtual environment is recommended
+TauREx 4 requires Python 3.11 or newer. A virtual environment is recommended
 for every installation, whether you install a release or work from the source
-tree. The ``smc`` sampler requires Python 3.11 or newer because its
-``blackjax`` dependency does; ``laplace`` and ``nuts`` work on Python 3.10.
+tree.
 
 Installing from PyPI
 ~~~~~~~~~~~~~~~~~~~~
@@ -19,9 +18,7 @@ Install the released package with pip::
     pip install taurex
 
 The differentiable backend is part of the main install. JAX, ``numpyro``,
-and ``optax`` are installed with TauREx, and ``blackjax`` is installed on
-Python 3.11 or newer. On Python 3.10 the ``laplace`` and ``nuts`` samplers are
-available and ``smc`` is not. Use Python 3.11 or newer for ``smc``.
+``optax``, and ``blackjax`` are installed with TauREx.
 
 To check the installation::
 
@@ -60,7 +57,7 @@ With pip::
     python -m pip install -e ".[lint]"
 
 The differentiable backend is part of the main dependencies, so it is
-installed by both commands (with ``blackjax`` on Python 3.11 or newer).
+installed by both commands.
 
 To verify the install::
 
@@ -109,11 +106,8 @@ automatically:
 - nestle_ for the basic nested sampler
 - h5py_ for output
 - tabulate_ and click_ for the command-line interface
-- numpyro_ and optax_ for the differentiable optimizer
-
-The differentiable extra adds:
-
 - jax_ for the traced, JIT-compiled forward model
+- numpyro_ and optax_ for the differentiable optimizer
 - blackjax_ for the ``smc`` sampler
 
 Additional features need their own packages:
