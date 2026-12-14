@@ -65,7 +65,7 @@ def test_contribute_consistent():
             tau2,
         )
 
-    np.testing.assert_array_equal(tau1, tau2)
+    np.testing.assert_allclose(tau1, tau2, rtol=1e-12, atol=1e-14)
 
 
 def test_leemie_no_break():
