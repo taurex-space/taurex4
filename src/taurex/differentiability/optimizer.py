@@ -219,6 +219,52 @@ draws (Vehtari et al. 2024), so the shortcut is refused and the particles are
 tempered instead.
 """
 
+_SMC_ADAPT_ESS_FRACTION = 0.2
+"""Effective fraction kept when tempering weights for proposal adaptation.
+
+An importance sample whose ESS has collapsed onto one particle cannot be used
+to fit a proposal: every resampled centre would be the same point. Raising the
+log weights to a power ``alpha <= 1`` interpolates between a uniform cloud
+(``alpha = 0``) and the true weights (``alpha = 1``); the adaptation uses the
+largest ``alpha`` whose ESS stays at this fraction of the particles.
+"""
+
+_SMC_ADAPT_BANDWIDTH = 0.5
+"""Student-t covariance scale of the adapted kernel components.
+
+Component centres are drawn from the tempered particle cloud. The kernel is
+scaled by this factor relative to the cloud covariance; with the four-degree
+Student-t variance factor of two, the mixture variance stays close to the
+cloud's while the polynomial tails keep the importance weights bounded.
+"""
+
+_SMC_ADAPT_BROAD_MIX = 0.1
+"""Prior-scale share of the adapted proposal.
+
+The fitted mixture kept a quarter of its mass on a prior-scale component, which
+was cheap insurance for a local Gaussian that could miss the ridge entirely.
+The adapted cloud already covers the posterior, so the broad component only
+has to keep the tails finite and a tenth is enough; the prior share of the
+proposal remains ``_SMC_PRIOR_MIX``.
+"""
+
+_SMC_REFRESH_TARGET_ACCEPT = 0.234
+"""Random-walk acceptance the adaptive refresh aims for.
+
+``0.234`` is the Gaussian random-walk optimum in high dimension. The old fixed
+multiplier produced acceptance 0.15 on the curved 50k ridge because the
+proposal covariance does not match the ridge globally.
+"""
+
+_SMC_REFRESH_GAIN = 0.5
+"""Multiplicative gain of the refresh step-size controller."""
+
+_SMC_REFRESH_MIN_SCALE = 1e-3
+"""Smallest adaptive refresh multiplier relative to the initial step."""
+
+_SMC_REFRESH_MAX_SCALE = 10.0
+"""Largest adaptive refresh multiplier relative to the initial step."""
+
 _SMC_ADAM_STEP = 0.05
 """Adam step of the mode fit when ``smc_fit = adam``.
 
@@ -884,6 +930,254 @@ def _pareto_khat(log_weights: npt.NDArray[np.float64]) -> float:
     return float(shape)
 
 
+def _importance_weights_for_adaptation(
+    log_weights: npt.NDArray[np.float64],
+    target_ess: float,
+) -> npt.NDArray[np.float64]:
+    """Tempered importance weights that keep ``target_ess`` particles effective.
+
+    An importance sample whose weights have collapsed onto one or a handful of
+    particles cannot fit a proposal: resampling it would return the same point
+    for every centre. Raising the log weights to a power ``alpha`` in ``[0, 1]``
+    interpolates between the uniform cloud (``alpha = 0``) and the true weights
+    (``alpha = 1``). The largest ``alpha`` whose ESS is at least ``target_ess``
+    is found by bisection and returned as normalised weights.
+
+    Parameters
+    ----------
+    log_weights:
+        Unnormalised log importance weights of the current proposal draws
+
+    target_ess:
+        Effective-sample-size floor wanted for the adapted cloud
+
+    Returns
+    -------
+    :obj:`numpy.ndarray`
+        Normalised non-negative weights with the requested effective size
+    """
+    values = np.asarray(log_weights, dtype=float)
+    count = values.size
+    if count == 0:
+        return values
+    values = np.where(np.isfinite(values), values, -np.inf)
+    if not np.any(np.isfinite(values)):
+        return np.full(count, 1.0 / count, dtype=float)
+    target = float(min(max(target_ess, 1.0), max(count - 1.0, 1.0)))
+    ess = _effective_sample_size(values)
+    if ess >= target:
+        alpha = 1.0
+    else:
+        low, high = 0.0, 1.0
+        for _ in range(40):
+            middle = 0.5 * (low + high)
+            if _effective_sample_size(middle * values) >= target:
+                low = middle
+            else:
+                high = middle
+        alpha = low
+    scaled = alpha * values
+    finite = scaled[np.isfinite(scaled)]
+    if finite.size == 0:
+        return np.full(count, 1.0 / count, dtype=float)
+    weights = np.exp(scaled - np.max(finite))
+    weights = np.where(np.isfinite(weights), weights, 0.0)
+    total = float(np.sum(weights))
+    if not np.isfinite(total) or total <= 0.0:
+        return np.full(count, 1.0 / count, dtype=float)
+    return weights / total
+
+
+def _kde_proposal_components(
+    positions: npt.NDArray[np.float64],
+    weights: npt.NDArray[np.float64],
+    n_components: int,
+    bandwidth: float,
+    seed: int,
+) -> t.Optional[
+    t.Tuple[
+        npt.NDArray[np.float64],
+        npt.NDArray[np.float64],
+        npt.NDArray[np.float64],
+        npt.NDArray[np.float64],
+    ]
+]:
+    """Build a Student-t kernel mixture around a weighted particle cloud.
+
+    The centres are systematic resamples of the cloud and share one covariance
+    equal to the weighted cloud covariance times ``bandwidth**2``. This is the
+    kernel density proposal used to adapt the SMC start when the fixed mode and
+    scout mixture is rejected; the caller reweights against the exact target.
+
+    Parameters
+    ----------
+    positions:
+        Proposal draws in unconstrained space, shape ``(N, d)``
+
+    weights:
+        Non-negative normalised weights of those draws
+
+    n_components:
+        Number of centres to keep
+
+    bandwidth:
+        Multiplier on the cloud standard deviation for each component
+
+    seed:
+        Seed for the deterministic systematic resampling
+
+    Returns
+    -------
+    tuple or None
+        ``(centres, component_covariance, population_covariance, weights)``,
+        or ``None`` when the cloud is degenerate
+    """
+    points = np.asarray(positions, dtype=float)
+    weight = np.asarray(weights, dtype=float)
+    if points.ndim != 2 or points.shape[0] < 2 or points.shape[1] < 1:
+        return None
+    finite = np.all(np.isfinite(points), axis=1) & np.isfinite(weight) & (weight > 0.0)
+    points = points[finite]
+    weight = weight[finite]
+    if points.shape[0] < 2:
+        return None
+    weight = weight / np.sum(weight)
+    mean = np.average(points, axis=0, weights=weight)
+    centred = points - mean
+    covariance = (centred * weight[:, None]).T @ centred
+    covariance = 0.5 * (covariance + covariance.T)
+    dimension = covariance.shape[0]
+    ridge = max(float(np.trace(covariance)) / max(dimension, 1), 1.0) * 1e-10
+    covariance = covariance + ridge * np.eye(dimension)
+    if not _is_positive_definite(covariance):
+        return None
+    component_covariance = covariance * float(bandwidth) ** 2
+    if not _is_positive_definite(component_covariance):
+        return None
+    count = min(max(int(n_components), 1), points.shape[0])
+    rng = np.random.default_rng(int(seed))
+    points_uniform = (rng.random() + np.arange(count)) / count
+    cumulative = np.cumsum(weight)
+    cumulative[-1] = 1.0
+    indices = np.searchsorted(cumulative, points_uniform)
+    indices = np.clip(indices, 0, points.shape[0] - 1)
+    centres = points[indices].copy()
+    component_weights = np.full(count, 1.0 / count, dtype=float)
+    return centres, component_covariance, covariance, component_weights
+
+
+def _kink_coordinate_scales(
+    metric: Array,
+    indices: t.Sequence[int],
+    scale: float = 1.0,
+) -> Array:
+    """Random-walk step sizes for piecewise-linear coordinates.
+
+    The metric is the inverse mass matrix (a covariance). For a Gaussian
+    target the conditional variance of coordinate ``i`` given the others is
+    ``1 / precision[i, i]``, with ``precision = inv(metric)``; the Gaussian
+    random-walk optimum in one dimension is ``2.38`` times that standard
+    deviation. If the matrix cannot be inverted the marginal scale is used.
+
+    Parameters
+    ----------
+    metric:
+        Inverse mass matrix of the current tempered target, shape ``(d, d)``
+
+    indices:
+        Unconstrained coordinates to update
+
+    scale:
+        User multiplier on the proposal standard deviation
+
+    Returns
+    -------
+    :obj:`jax.Array`
+        One proposal standard deviation per coordinate
+    """
+    index_array = jnp.asarray(tuple(indices), dtype=jnp.int32)
+    if index_array.shape[0] == 0:
+        return jnp.zeros((0,), dtype=metric.dtype)
+    precision_diagonal = jnp.diag(jnp.linalg.inv(metric))[index_array]
+    valid_precision = jnp.isfinite(precision_diagonal) & (precision_diagonal > 0.0)
+    conditional = 1.0 / jnp.sqrt(
+        jnp.where(
+            valid_precision, precision_diagonal, jnp.ones_like(precision_diagonal)
+        )
+    )
+    marginal = jnp.sqrt(jnp.maximum(jnp.diag(metric)[index_array], 1e-12))
+    standard_deviation = jnp.where(valid_precision, conditional, marginal)
+    return 2.38 * float(scale) * standard_deviation
+
+
+def _coordinate_random_walk(
+    key: Array,
+    position: Array,
+    logdensity_fn: t.Callable[[Array], Array],
+    scales: Array,
+    indices: t.Sequence[int],
+    num_steps: int,
+) -> t.Tuple[Array, Array]:
+    """Symmetric random-walk Metropolis updates on selected coordinates.
+
+    Proposed moves are symmetric in unconstrained space and accepted with the
+    exact target density, so the kernel leaves the target invariant even where
+    that density has slope jumps. This is the gradient-free supplement to HMC
+    used for the piecewise-linear FlatMie deck boundaries.
+
+    Parameters
+    ----------
+    key:
+        PRNG key for one particle
+
+    position:
+        Unconstrained parameter vector, shape ``(d,)``
+
+    logdensity_fn:
+        Exact target log density at the current tempering parameter
+
+    scales:
+        Proposal standard deviations for the selected coordinates
+
+    indices:
+        Static coordinates to update
+
+    num_steps:
+        Number of Metropolis proposals to apply
+
+    Returns
+    -------
+    position, acceptance:
+        Updated position and the mean acceptance rate over ``num_steps``
+    """
+    indices = tuple(int(index) for index in indices)
+    if num_steps <= 0 or not indices:
+        return position, jnp.asarray(0.0, dtype=position.dtype)
+    index_array = jnp.asarray(indices, dtype=jnp.int32)
+    logdensity = logdensity_fn(position)
+    accepted = jnp.asarray(0.0, dtype=position.dtype)
+    for _ in range(int(num_steps)):
+        key, move_key, accept_key = jax.random.split(key, 3)
+        steps = (
+            jax.random.normal(move_key, (index_array.shape[0],), dtype=position.dtype)
+            * scales
+        )
+        proposal = position.at[index_array].add(steps)
+        proposal_logdensity = logdensity_fn(proposal)
+        both_finite = jnp.isfinite(logdensity) & jnp.isfinite(proposal_logdensity)
+        log_alpha = jnp.where(
+            both_finite,
+            proposal_logdensity - logdensity,
+            jnp.where(jnp.isfinite(proposal_logdensity), jnp.inf, -jnp.inf),
+        )
+        uniform = jax.random.uniform(accept_key, (), dtype=position.dtype)
+        accept = jnp.log(uniform) < log_alpha
+        position = jnp.where(accept, proposal, position)
+        logdensity = jnp.where(accept, proposal_logdensity, logdensity)
+        accepted = accepted + accept.astype(position.dtype)
+    return position, accepted / float(num_steps)
+
+
 def _sanitise_log_likelihood(
     log_like: npt.NDArray[np.float64],
     positions: npt.NDArray[np.float64],
@@ -1219,6 +1513,10 @@ class LaplaceOptimizer(Optimizer):
         smc_population_weight: t.Optional[float] = 0.5,
         smc_refresh_steps: t.Optional[int] = 0,
         smc_refresh_step: t.Optional[float] = 1.0,
+        smc_proposal_adapt: t.Optional[int] = 3,
+        smc_proposal_components: t.Optional[int] = 16,
+        smc_kink_steps: t.Optional[int] = 3,
+        smc_kink_scale: t.Optional[float] = 1.0,
         pilot_warmup: t.Optional[int] = 75,
         pilot_samples: t.Optional[int] = 0,
         pilot_blend: t.Optional[float] = None,
@@ -1595,11 +1893,42 @@ class LaplaceOptimizer(Optimizer):
             are about one HMC stage.
 
         smc_refresh_step:
-            Multiplier on the random-walk proposal scale (default ``1``). The
-            proposal is ``2.38 / sqrt(d)`` times the square root of the half
-            Laplace, half particle covariance; a value of one is the Gaussian
-            random-walk optimum, smaller values raise the acceptance and shorten
-            the step.
+            Initial multiplier on the random-walk proposal scale (default
+            ``1``). The proposal is ``2.38 / sqrt(d)`` times the square root of
+            the half Laplace, half particle covariance; a value of one is the
+            Gaussian random-walk optimum, smaller values raise the acceptance
+            and shorten the step. During the refresh the multiplier is adapted
+            towards acceptance ``0.234``.
+
+        smc_proposal_adapt:
+            Maximum number of adaptive importance-sampling iterations used when
+            the initial mode/scout mixture is rejected (default ``3``). Each
+            iteration tempers the weights just enough to keep
+            ``_SMC_ADAPT_ESS_FRACTION`` of the particles effective, draws a
+            kernel-mixture proposal around the tempered cloud and re-evaluates
+            the importance weights. Zero keeps the fixed mixture proposal.
+
+        smc_proposal_components:
+            Number of kernel components in that adapted proposal (default
+            ``16``). More components describe a curved posterior ridge with
+            less bias, at the cost of evaluating more Student-t densities per
+            particle.
+
+        smc_kink_steps:
+            Number of gradient-free symmetric random-walk Metropolis updates
+            on the fitted piecewise-linear cloud boundaries (``flat_topP``,
+            ``flat_bottomP``) per SMC MCMC step (default ``3``). The exact
+            forward model has a slope jump whenever a deck boundary crosses a
+            pressure-layer edge, so HMC alone sees a kinked potential and a
+            poisoned Hessian. The random-walk move uses only the exact target
+            density, preserves it, and crosses the kinks; the step scale is
+            the conditional posterior scale from the current metric. Zero
+            disables the move.
+
+        smc_kink_scale:
+            Multiplier on that coordinate random-walk step (default ``1``,
+            which is the ``2.38`` Gaussian random-walk optimum times the
+            conditional scale).
 
         pilot_warmup:
             Warm-up steps of the short NUTS pilot that corrects the Laplace
@@ -1771,6 +2100,12 @@ class LaplaceOptimizer(Optimizer):
             raise ValueError(
                 f"smc_refresh_step must be positive, not {smc_refresh_step!r}"
             )
+        self.smc_proposal_adapt = max(0, int(smc_proposal_adapt))
+        self.smc_proposal_components = max(1, int(smc_proposal_components))
+        self.smc_kink_steps = max(0, int(smc_kink_steps))
+        self.smc_kink_scale = float(smc_kink_scale)
+        if self.smc_kink_scale <= 0.0:
+            raise ValueError(f"smc_kink_scale must be positive, not {smc_kink_scale!r}")
         self.pilot_warmup = max(1, int(pilot_warmup))
         self.pilot_samples = max(0, int(pilot_samples))
         if self.pilot_samples == 1:
@@ -1817,6 +2152,10 @@ class LaplaceOptimizer(Optimizer):
         # on every rank. ``None`` means "build them locally".
         self._scout_components: t.Optional[t.Tuple] = None
         self._scout_components_shared = False
+        # Fitted parameters that are piecewise-linear in the exact forward
+        # model (the FlatMie overlap). SMC moves them with the gradient-free
+        # coordinate kernel instead of relying on a kinked derivative.
+        self._kink_indices: t.Tuple[int, ...] = ()
         self._nuts_parameters: t.Dict[str, t.Any] = {}
         self._pilot_parameters: t.Optional[t.Dict[str, t.Any]] = None
 
@@ -1972,6 +2311,16 @@ class LaplaceOptimizer(Optimizer):
         )
         self.atmosphere = atmosphere
         self._n_physical = len(fit_params)
+        # Only the FlatMie overlap is piecewise linear in a fitted parameter:
+        # its deck boundary moves the per-layer weight through a slope jump at
+        # every pressure-level edge. Flag those coordinates so the SMC kernel
+        # can move them without a gradient while keeping the exact target.
+        kink_names = {"flat_topP", "flat_bottomP"}
+        self._kink_indices = tuple(
+            index
+            for index, name in enumerate(self.fit_names[: self._n_physical])
+            if (name[4:] if name.startswith("log_") else name) in kink_names
+        )
 
         transforms = [
             PriorTransform(param.fit_prior, param.name, dtype) for param in fit_params
@@ -3468,6 +3817,7 @@ class LaplaceOptimizer(Optimizer):
         polish = False
         proposal_ess = float(particles_count)
         proposal_scale = 1.0
+        adapt_iterations = 0
         k_hat = float("nan")
         log_weights = np.zeros(particles_count, dtype=float)
         log_evidence = 0.0
@@ -3564,7 +3914,6 @@ class LaplaceOptimizer(Optimizer):
                 np.log(np.diagonal(mode_factors, axis1=1, axis2=2)), axis=1
             )
             log_prior_weight = np.log(_SMC_PRIOR_MIX)
-            log_mode_share = np.log1p(-_SMC_PRIOR_MIX) + np.log(mode_weights)
             component_draw = np.asarray(
                 jax.random.uniform(mix_key, (particles_count,), dtype=dtype)
             )
@@ -3596,29 +3945,40 @@ class LaplaceOptimizer(Optimizer):
                 - 0.5 * dimension * np.log(_SMC_PROPOSAL_DOF * np.pi)
             )
 
-            def proposal_at(scale: float) -> t.Tuple:
-                """Evaluate the mixture proposal with the t scale multiplied.
+            def evaluate_mixture(
+                comp_u: npt.NDArray[np.float64],
+                comp_factors: npt.NDArray[np.float64],
+                comp_log_det: npt.NDArray[np.float64],
+                comp_weights: npt.NDArray[np.float64],
+                scale: float,
+                whitened_draw: npt.NDArray[np.float64],
+                draw_from_prior: npt.NDArray[np.bool_],
+                draw_chosen: npt.NDArray[np.int64],
+                draw_prior_positions: npt.NDArray[np.float64],
+            ) -> t.Tuple:
+                """Evaluate one Student-t mixture proposal at ``scale``.
 
-                ``scale`` inflates every mode's covariance, which is what
+                ``scale`` inflates every component covariance, which is what
                 rescues a proposal whose Gaussian is narrower than a curved
                 posterior: the heavy tails of the t then cover the region the
                 local Hessian missed. One evaluation costs one likelihood
                 sweep, against the dozens of tempering stages a rejected
                 proposal would otherwise need.
                 """
+                n_components = comp_u.shape[0]
                 offsets = np.einsum(
-                    "ni,nij->nj", t_whitened * scale, mode_factors[chosen]
+                    "ni,nij->nj", whitened_draw * scale, comp_factors[draw_chosen]
                 )
-                t_positions = mode_u[chosen] + offsets
+                t_positions = comp_u[draw_chosen] + offsets
                 positions_s = np.where(
-                    from_prior[:, None], prior_positions, t_positions
+                    draw_from_prior[:, None], draw_prior_positions, t_positions
                 )
-                log_t = np.empty((positions_s.shape[0], mode_count))
-                for index in range(mode_count):
+                log_t = np.empty((positions_s.shape[0], n_components))
+                for index in range(n_components):
                     whitened = (
                         np.linalg.solve(
-                            mode_factors[index],
-                            (positions_s - mode_u[index]).T,
+                            comp_factors[index],
+                            (positions_s - comp_u[index]).T,
                         ).T
                         / scale
                     )
@@ -3628,15 +3988,16 @@ class LaplaceOptimizer(Optimizer):
                         - 0.5
                         * (_SMC_PROPOSAL_DOF + dimension)
                         * np.log1p(quadratic / _SMC_PROPOSAL_DOF)
-                        - mode_log_det[index]
+                        - comp_log_det[index]
                         - dimension * np.log(scale)
                     )
                 log_prior_s = prior_of(positions_s)
+                log_component_share = np.log1p(-_SMC_PRIOR_MIX) + np.log(comp_weights)
                 log_proposal_s = scipy_special.logsumexp(
                     np.concatenate(
                         [
                             (log_prior_weight + log_prior_s)[:, None],
-                            log_mode_share[None, :] + log_t,
+                            log_component_share[None, :] + log_t,
                         ],
                         axis=1,
                     ),
@@ -3658,6 +4019,20 @@ class LaplaceOptimizer(Optimizer):
                     log_full_s,
                     log_ess(log_full_s),
                     _pareto_khat(log_full_s),
+                )
+
+            def proposal_at(scale: float) -> t.Tuple:
+                """Evaluate the initial mode/scout mixture at ``scale``."""
+                return evaluate_mixture(
+                    mode_u,
+                    mode_factors,
+                    mode_log_det,
+                    mode_weights,
+                    scale,
+                    t_whitened,
+                    from_prior,
+                    chosen,
+                    prior_positions,
                 )
 
             # A proposal narrower than the posterior collapses the weights onto
@@ -3683,6 +4058,167 @@ class LaplaceOptimizer(Optimizer):
             ) = best
             if n_modes > 1:
                 covariance_np = metric_cov
+            adapt_iterations = 0
+            if (
+                proposal_ess < polish_count
+                and self.smc_proposal_adapt > 0
+                and particles_count >= 4
+            ):
+                # The fixed mixture failed. Adapt its support instead of
+                # handing the whole posterior to a prior ladder: temper the
+                # current weights just enough to keep a cloud effective, fit a
+                # kernel mixture around it, and reweight against the exact
+                # target. Every iteration is one likelihood sweep, far cheaper
+                # than the stages a rejected proposal wastes.
+                current = best
+                adapted_metric_cov = None
+                adapt_target_ess = max(
+                    2.0,
+                    min(
+                        _SMC_ADAPT_ESS_FRACTION * particles_count,
+                        particles_count - 1.0,
+                    ),
+                )
+                for adapt_step in range(1, self.smc_proposal_adapt + 1):
+                    current_positions = current[0]
+                    current_log_full = current[4]
+                    with np.errstate(invalid="ignore", over="ignore"):
+                        adaptation_weights = _importance_weights_for_adaptation(
+                            current_log_full, adapt_target_ess
+                        )
+                    components = _kde_proposal_components(
+                        current_positions,
+                        adaptation_weights,
+                        self.smc_proposal_components,
+                        _SMC_ADAPT_BANDWIDTH,
+                        (0 if self.seed is None else int(self.seed))
+                        + 1777 * adapt_step,
+                    )
+                    if components is None:
+                        break
+                    centres, component_cov, population_cov, centre_weights = components
+                    broad_centre = np.average(
+                        current_positions, axis=0, weights=adaptation_weights
+                    )
+                    comp_u = np.vstack([centres, broad_centre[None, :]])
+                    comp_cov = np.concatenate(
+                        [
+                            np.repeat(
+                                component_cov[None, :, :],
+                                centres.shape[0],
+                                axis=0,
+                            ),
+                            (prior_variance * np.eye(dimension))[None],
+                        ],
+                        axis=0,
+                    )
+                    comp_weights = np.concatenate(
+                        [
+                            centre_weights * (1.0 - _SMC_ADAPT_BROAD_MIX),
+                            [_SMC_ADAPT_BROAD_MIX],
+                        ]
+                    )
+                    comp_weights = comp_weights / comp_weights.sum()
+                    try:
+                        comp_factors = np.linalg.cholesky(comp_cov)
+                    except np.linalg.LinAlgError:
+                        break
+                    comp_log_det = np.sum(
+                        np.log(np.diagonal(comp_factors, axis1=1, axis2=2)),
+                        axis=1,
+                    )
+                    adapt_key = jax.random.fold_in(key, 9000 + adapt_step)
+                    a_key, p_key, c_key, m_key = jax.random.split(adapt_key, 4)
+                    normal_a = np.asarray(
+                        jax.random.normal(
+                            a_key, (particles_count, dimension), dtype=dtype
+                        )
+                    )
+                    chi_a = np.asarray(
+                        jax.random.chisquare(
+                            c_key,
+                            _SMC_PROPOSAL_DOF,
+                            (particles_count,),
+                            dtype=dtype,
+                        )
+                    )
+                    whitened_a = normal_a * np.sqrt(_SMC_PROPOSAL_DOF / chi_a)[:, None]
+                    prior_positions_a = prior_positions_of(p_key)
+                    component_draw_a = np.asarray(
+                        jax.random.uniform(m_key, (particles_count,), dtype=dtype)
+                    )
+                    cumulative_a = np.cumsum(
+                        np.concatenate(
+                            [
+                                [_SMC_PRIOR_MIX],
+                                (1.0 - _SMC_PRIOR_MIX) * comp_weights,
+                            ]
+                        )
+                    )
+                    component_a = np.searchsorted(cumulative_a, component_draw_a)
+                    from_prior_a = component_a == 0
+                    chosen_a = np.clip(component_a - 1, 0, comp_u.shape[0] - 1)
+                    best_adapted = None
+                    scale_adapted = 1.0
+                    for scale in (1.0, 2.0, 4.0):
+                        candidate = evaluate_mixture(
+                            comp_u,
+                            comp_factors,
+                            comp_log_det,
+                            comp_weights,
+                            scale,
+                            whitened_a,
+                            from_prior_a,
+                            chosen_a,
+                            prior_positions_a,
+                        )
+                        if best_adapted is None or candidate[5] > best_adapted[5]:
+                            best_adapted, scale_adapted = candidate, scale
+                        if candidate[5] >= target_count:
+                            break
+                    if best_adapted is None:
+                        break
+                    adapt_iterations = adapt_step
+                    if best_adapted[5] > current[5]:
+                        current = best_adapted
+                    if best_adapted[5] > proposal_ess:
+                        (
+                            positions,
+                            log_prior,
+                            log_proposal,
+                            log_like,
+                            log_full,
+                            proposal_ess,
+                            k_hat,
+                        ) = best_adapted
+                        proposal_scale = scale_adapted
+                        if self._is_usable_covariance(population_cov):
+                            adapted_metric_cov = population_cov
+                    self.info(
+                        "SMC: proposal adaptation %d gave ESS %.0f/%d, " "k-hat %.2f",
+                        adapt_step,
+                        best_adapted[5],
+                        particles_count,
+                        best_adapted[6],
+                    )
+                    if proposal_ess >= target_count and k_hat <= _SMC_MAX_KHAT:
+                        break
+                if adapted_metric_cov is not None:
+                    blended = 0.8 * adapted_metric_cov + 0.2 * np.asarray(
+                        covariance_np, dtype=float
+                    )
+                    blended = 0.5 * (blended + blended.T)
+                    if self._is_usable_covariance(blended):
+                        covariance_np = blended
+            if adapt_iterations:
+                self.info(
+                    "SMC: proposal adaptation finished after %d iteration(s): "
+                    "ESS %.0f/%d, k-hat %.2f",
+                    adapt_iterations,
+                    proposal_ess,
+                    particles_count,
+                    k_hat,
+                )
             if proposal_scale != 1.0:
                 self.info(
                     "SMC: widened the proposal covariance by %.0f to reach "
@@ -3692,15 +4228,27 @@ class LaplaceOptimizer(Optimizer):
                     particles_count,
                 )
             if proposal_ess < polish_count:
-                self.warning(
-                    "SMC: the proposal was rejected at every covariance scale "
-                    "(best ESS %.0f/%d), so the posterior is outside the "
-                    "Gaussian's basin - it is multimodal or far more curved "
-                    "than the Hessian. The run tempers from the prior and will "
-                    "be slow; a nested sampler is the case for this posterior",
-                    proposal_ess,
-                    particles_count,
-                )
+                if adapt_iterations:
+                    self.warning(
+                        "SMC: the proposal stayed below the polish floor after "
+                        "%d adaptation iteration(s) (best ESS %.0f/%d), so "
+                        "the posterior is outside the fitted support; the run "
+                        "tempers from the prior and will be slow",
+                        adapt_iterations,
+                        proposal_ess,
+                        particles_count,
+                    )
+                else:
+                    self.warning(
+                        "SMC: the proposal was rejected at every covariance "
+                        "scale (best ESS %.0f/%d), so the posterior is outside "
+                        "the Gaussian's basin - it is multimodal or far more "
+                        "curved than the Hessian. The run tempers from the "
+                        "prior and will be slow; a nested sampler is the case "
+                        "for this posterior",
+                        proposal_ess,
+                        particles_count,
+                    )
             self.info(
                 "SMC: mixture proposal ESS %.0f/%d at beta=1 (%.0f needed to "
                 "skip the gradient stages), weight tail index k-hat %.2f",
@@ -3723,6 +4271,7 @@ class LaplaceOptimizer(Optimizer):
                     "beta0": 1.0,
                     "proposal_ess": proposal_ess,
                     "proposal_scale": proposal_scale,
+                    "adapt_iterations": adapt_iterations,
                     "k_hat": k_hat,
                     "stages": 0,
                     "gradient_evaluations": 0,
@@ -3892,6 +4441,7 @@ class LaplaceOptimizer(Optimizer):
                 start=start,
                 proposal_ess=proposal_ess,
                 k_hat=k_hat,
+                adapt_iterations=adapt_iterations,
             )
 
         # The HMC metric is the Laplace covariance, so the posterior is about
@@ -3899,6 +4449,8 @@ class LaplaceOptimizer(Optimizer):
         # is a fixed number of leapfrogs: a NUTS trajectory adapts to the local
         # geometry but its worst case is thousands of gradients per draw.
         raw_hmc = hmc_kernel.build_kernel()
+        kink_indices = self._kink_indices
+        kink_steps = self.smc_kink_steps
 
         def mcmc_step_fn(
             stage_key: Array,
@@ -3906,13 +4458,16 @@ class LaplaceOptimizer(Optimizer):
             logdensity_fn: t.Callable[[Array], Array],
             step_size: Array,
             metric: Array,
+            kink_scale: Array,
         ) -> t.Tuple[t.Any, t.Any]:
-            """One fixed-length HMC transition.
+            """One fixed-length HMC transition plus a kink-coordinate walk.
 
             The inverse mass matrix arrives through the kernel's MCMC parameters,
             not as a closure: the metric follows the particles from stage to
             stage, and a closed over one would be traced into the program and
-            force a compilation every time it changed.
+            force a compilation every time it changed. The same is true of
+            ``kink_scale``, which carries the conditional step scale of the
+            piecewise-linear FlatMie coordinates.
 
             Returns
             -------
@@ -3920,14 +4475,29 @@ class LaplaceOptimizer(Optimizer):
                 The new HMC state and the HMC transition information
 
             """
-            return raw_hmc(
-                stage_key,
+            if kink_indices and kink_steps > 0:
+                hmc_key, kink_key = jax.random.split(stage_key)
+            else:
+                hmc_key, kink_key = stage_key, stage_key
+            new_state, info = raw_hmc(
+                hmc_key,
                 state,
                 logdensity_fn,
                 step_size,
                 metric,
                 self.smc_hmc_steps,
             )
+            if kink_indices and kink_steps > 0:
+                position, _ = _coordinate_random_walk(
+                    kink_key,
+                    new_state.position,
+                    logdensity_fn,
+                    kink_scale,
+                    kink_indices,
+                    kink_steps,
+                )
+                new_state = hmc_kernel.init(position, logdensity_fn)
+            return new_state, info
 
         smc_kernel = smc_tempered.build_kernel(
             log_prior_fn,
@@ -3959,6 +4529,9 @@ class LaplaceOptimizer(Optimizer):
             )
             lower = jnp.minimum(jnp.asarray(self.smc_min_delta, dtype=dtype), remaining)
             delta = jnp.clip(delta, lower, remaining)
+            kink_scale = _kink_coordinate_scales(
+                metric, kink_indices, self.smc_kink_scale
+            )
             return smc_kernel(
                 stage_key,
                 state,
@@ -3967,6 +4540,7 @@ class LaplaceOptimizer(Optimizer):
                 {
                     "step_size": step_size,
                     "metric": metric[None],
+                    "kink_scale": kink_scale[None, :],
                 },
             )
 
@@ -4184,6 +4758,7 @@ class LaplaceOptimizer(Optimizer):
             "beta0": beta0,
             "proposal_ess": proposal_ess,
             "proposal_scale": proposal_scale,
+            "adapt_iterations": adapt_iterations,
             "k_hat": k_hat,
             "stages": stage,
             "gradient_evaluations": gradient_evaluations,
@@ -4234,6 +4809,7 @@ class LaplaceOptimizer(Optimizer):
         start: str,
         proposal_ess: float,
         k_hat: float,
+        adapt_iterations: int = 0,
     ) -> t.Tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
         """Run the SMC stages with the particle axis split over MPI ranks.
 
@@ -4300,6 +4876,9 @@ class LaplaceOptimizer(Optimizer):
 
         k_hat:
             Pareto tail-index diagnostic of the proposal weights
+
+        adapt_iterations:
+            Number of adaptive proposal iterations used before the ladder
 
         Returns
         -------
@@ -4373,6 +4952,10 @@ class LaplaceOptimizer(Optimizer):
         # is what collapsed the HMC step after the first stage on the 50k run.
         metric_np = _annealed_metric(beta0, covariance_np)
 
+        kink_indices = self._kink_indices
+        kink_steps = self.smc_kink_steps
+        kink_scale_multiplier = self.smc_kink_scale
+
         def local_transition(
             key: Array,
             local_positions: Array,
@@ -4381,11 +4964,18 @@ class LaplaceOptimizer(Optimizer):
             metric: Array,
         ) -> t.Tuple[Array, Array]:
             """Move this rank's shard with fixed-length HMC transitions."""
+            kink_scales = _kink_coordinate_scales(
+                metric, kink_indices, kink_scale_multiplier
+            )
 
             def one(particle: Array, particle_key: Array) -> t.Tuple[Array, Array]:
                 def logdensity(u: Array) -> Array:
                     return log_prior_fn(u) + beta * log_likelihood_fn(u)
 
+                if kink_indices and kink_steps > 0:
+                    hmc_key, kink_key = jax.random.split(particle_key)
+                else:
+                    hmc_key, kink_key = particle_key, particle_key
                 state = hmc_kernel.init(particle, logdensity)
 
                 def step(carry: t.Any, subkey: Array) -> t.Tuple[t.Any, Array]:
@@ -4401,9 +4991,19 @@ class LaplaceOptimizer(Optimizer):
                 state, infos = jax.lax.scan(
                     step,
                     state,
-                    jax.random.split(particle_key, self.num_mcmc_steps),
+                    jax.random.split(hmc_key, self.num_mcmc_steps),
                 )
-                return state.position, jnp.mean(infos.acceptance_rate)
+                position = state.position
+                if kink_indices and kink_steps > 0:
+                    position, _ = _coordinate_random_walk(
+                        kink_key,
+                        position,
+                        logdensity,
+                        kink_scales,
+                        kink_indices,
+                        kink_steps,
+                    )
+                return position, jnp.mean(infos.acceptance_rate)
 
             keys = jax.random.split(key, local_positions.shape[0])
             # The shard is a whole node's share of the particles, so it is
@@ -4682,6 +5282,7 @@ class LaplaceOptimizer(Optimizer):
             "start": start,
             "beta0": beta0,
             "proposal_ess": proposal_ess,
+            "adapt_iterations": adapt_iterations,
             "k_hat": k_hat,
             "stages": stage,
             "gradient_evaluations": gradient_evaluations,
@@ -5694,14 +6295,17 @@ class LaplaceOptimizer(Optimizer):
         proposal = 0.5 * (np.asarray(covariance, dtype=float) + population)
         proposal = 0.5 * (proposal + proposal.T)
         # 2.38/sqrt(d) is the Gaussian random-walk optimum; the user scale
-        # multiplies it so a run can trade acceptance for step length.
-        scale = self.smc_refresh_step * 2.38 / np.sqrt(dimension)
+        # multiplies it so a run can trade acceptance for step length. The
+        # multiplier is adapted during the walk towards the optimal acceptance
+        # instead of trusting one global proposal covariance on a curved ridge.
+        initial_scale = self.smc_refresh_step * 2.38 / np.sqrt(dimension)
         ridge = max(float(np.trace(proposal)) / dimension, 1.0) * 1e-10
         try:
-            factor = np.linalg.cholesky(proposal + ridge * np.eye(dimension))
+            base_factor = np.linalg.cholesky(proposal + ridge * np.eye(dimension))
         except np.linalg.LinAlgError:
-            factor = np.linalg.cholesky(np.asarray(covariance, dtype=float))
-        factor = factor * scale
+            base_factor = np.linalg.cholesky(np.asarray(covariance, dtype=float))
+        base_factor = base_factor * initial_scale
+        adaptive_scale = 1.0
 
         local = np.array(positions[local_slice], dtype=float, copy=True)
 
@@ -5717,6 +6321,7 @@ class LaplaceOptimizer(Optimizer):
         accepted = 0.0
         for step in range(self.smc_refresh_steps):
             rng = np.random.default_rng(base + seed_offset + 1009 * (step + 1))
+            factor = base_factor * adaptive_scale
             proposal_pos = local + rng.standard_normal(local.shape) @ factor.T
             target_p = target_of(proposal_pos)
             log_alpha = target_p - target
@@ -5724,7 +6329,18 @@ class LaplaceOptimizer(Optimizer):
             accept = np.log(rng.random(local.shape[0])) < log_alpha
             local = np.where(accept[:, None], proposal_pos, local)
             target = np.where(accept, target_p, target)
-            accepted += float(np.mean(accept))
+            step_accept = float(np.mean(accept))
+            accepted += step_accept
+            adaptive_scale *= np.exp(
+                _SMC_REFRESH_GAIN * (step_accept - _SMC_REFRESH_TARGET_ACCEPT)
+            )
+            adaptive_scale = float(
+                np.clip(
+                    adaptive_scale,
+                    _SMC_REFRESH_MIN_SCALE,
+                    _SMC_REFRESH_MAX_SCALE,
+                )
+            )
         return gather(local), accepted / max(self.smc_refresh_steps, 1)
 
     @staticmethod
