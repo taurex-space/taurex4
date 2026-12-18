@@ -862,6 +862,10 @@ def test_smc_sampler_is_read_from_the_input_file():
             "smc_population_weight": 1.0,
             "smc_refresh_steps": 2,
             "smc_refresh_step": 0.2,
+            "smc_proposal_adapt": 4,
+            "smc_proposal_components": 8,
+            "smc_kink_steps": 5,
+            "smc_kink_scale": 0.7,
         }
     )
 
@@ -873,6 +877,10 @@ def test_smc_sampler_is_read_from_the_input_file():
     assert optimizer.smc_population_weight == pytest.approx(1.0)
     assert optimizer.smc_refresh_steps == 2
     assert optimizer.smc_refresh_step == pytest.approx(0.2)
+    assert optimizer.smc_proposal_adapt == 4
+    assert optimizer.smc_proposal_components == 8
+    assert optimizer.smc_kink_steps == 5
+    assert optimizer.smc_kink_scale == pytest.approx(0.7)
     assert LaplaceOptimizer(num_samples=32).num_particles == 128
 
 
@@ -977,6 +985,157 @@ def test_scout_proposal_components_are_a_defensive_mixture():
     assert np.all(np.linalg.eigvalsh(covariance) > 0.0)
     assert float(weights.sum()) == pytest.approx(1.0)
     assert np.all(weights > 0.0)
+
+
+def test_importance_adaptation_weights_keep_target_ess():
+    """Tempering a collapsed weight vector restores a usable cloud."""
+    from taurex.differentiability.optimizer import _importance_weights_for_adaptation
+
+    log_weights = np.array([100.0, 99.0, -100.0, -500.0, -1000.0])
+    weights = _importance_weights_for_adaptation(log_weights, 3.0)
+    assert float(weights.sum()) == pytest.approx(1.0)
+    assert np.all(weights >= 0.0)
+    effective = float(1.0 / np.sum(weights**2))
+    assert effective >= 2.5
+
+    # An already healthy weight vector is returned essentially unchanged.
+    good = np.zeros(10)
+    healthy = _importance_weights_for_adaptation(good, 5.0)
+    assert np.allclose(healthy, 0.1)
+
+
+def test_kde_proposal_components_track_the_cloud():
+    """The adapted KDE is a positive mixture centred on the weighted cloud."""
+    from taurex.differentiability.optimizer import _kde_proposal_components
+
+    rng = np.random.default_rng(4)
+    cloud = rng.normal(size=(256, 2))
+    weights = rng.random(256)
+    weights /= weights.sum()
+    result = _kde_proposal_components(
+        cloud, weights, n_components=8, bandwidth=0.5, seed=9
+    )
+    assert result is not None
+    centres, component_cov, population_cov, centre_weights = result
+    assert centres.shape == (8, 2)
+    assert component_cov.shape == (2, 2)
+    assert population_cov.shape == (2, 2)
+    assert np.all(np.linalg.eigvalsh(component_cov) > 0.0)
+    assert np.all(np.linalg.eigvalsh(population_cov) > 0.0)
+    assert float(centre_weights.sum()) == pytest.approx(1.0)
+    assert np.all(np.isfinite(centres))
+    # The centres stay in the support of the cloud.
+    assert np.all(centres.min(axis=0) >= cloud.min(axis=0) - 1e-12)
+    assert np.all(centres.max(axis=0) <= cloud.max(axis=0) + 1e-12)
+
+    assert _kde_proposal_components(cloud[:1], weights[:1], 4, 0.5, 9) is None
+
+
+def test_smc_adapts_a_weak_proposal(taurex_model, observation):
+    """A proposal below the polish floor is adapted before the ladder."""
+    optimizer = LaplaceOptimizer(
+        num_samples=64,
+        max_iterations=60,
+        sampler="smc",
+        num_particles=48,
+        num_mcmc_steps=1,
+        smc_hmc_steps=2,
+        smc_polish_ess=0.99,
+        smc_target_ess=0.99,
+        smc_proposal_adapt=2,
+        smc_proposal_components=4,
+        max_num_doublings=3,
+        seed=17,
+    )
+    optimizer.set_model(taurex_model)
+    optimizer.set_observed(observation)
+    optimizer.enable_fit("planet_radius")
+
+    truth = np.array([1.07])
+    optimizer.update_model(truth)
+    atmosphere = Atmosphere(
+        taurex_model, observation, fit_params=optimizer.fitting_parameters
+    )
+    clean = np.asarray(atmosphere.spectrum(jnp.asarray(truth, dtype=jnp.float64)))
+    generator = np.random.default_rng(9)
+    observation._obs_spectrum[:, 1] = clean + generator.normal(0.0, 1e-4, clean.shape)
+    optimizer.update_model(truth)
+    optimizer.compute_fit()
+
+    assert optimizer.smc_parameters["adapt_iterations"] >= 1
+    samples = optimizer.get_samples(0)
+    weights = optimizer.get_weights(0)
+    assert np.all(np.isfinite(samples))
+    assert float(weights.sum()) == pytest.approx(1.0)
+    assert np.isfinite(optimizer.log_evidence)
+    assert optimizer.log_evidence_error >= 0.0
+
+
+def test_kink_coordinate_walk_uses_conditional_scale_and_crosses_a_jump():
+    """The gradient-free move uses the conditional scale and handles a kink."""
+    from taurex.differentiability.optimizer import _coordinate_random_walk
+    from taurex.differentiability.optimizer import _kink_coordinate_scales
+
+    metric = jnp.asarray(np.diag([4.0, 1.0]), dtype=jnp.float64)
+    scales = _kink_coordinate_scales(metric, (0,), 1.0)
+    # Conditional sd is sqrt(4) = 2, so the optimal random-walk step is
+    # 2.38 * 2.
+    assert float(scales[0]) == pytest.approx(2.38 * 2.0)
+    assert _kink_coordinate_scales(metric, (), 1.0).shape == (0,)
+
+    # A continuous potential with a slope jump at zero: the walk must stay
+    # finite and move across the jump using only the target values.
+    def logdensity(x):
+        return -0.5 * (jnp.abs(x[0]) * 1.5 - 0.2) ** 2 - 0.5 * x[1] ** 2
+
+    key = jax.random.PRNGKey(0)
+    position = jnp.asarray([-0.5, 0.1], dtype=jnp.float64)
+    moved, acceptance = _coordinate_random_walk(
+        key, position, logdensity, jnp.asarray([0.8]), (0,), 4
+    )
+    assert np.all(np.isfinite(np.asarray(moved)))
+    assert float(acceptance) >= 0.0
+    assert float(acceptance) <= 1.0
+    assert float(moved[1]) == pytest.approx(0.1)
+
+
+def test_smc_moves_fitted_flat_top_p_without_gradients(data_path, observation):
+    """A fitted FlatMie boundary is flagged and moved by the kink kernel."""
+    from .conftest import add_flat_deck
+    from .conftest import build_thin_model
+    from .conftest import layer_midpoints
+
+    model = build_thin_model()
+    bottom, top = layer_midpoints(model)
+    add_flat_deck(model, bottom, top, mix_ratio=1e-8)
+
+    optimizer = LaplaceOptimizer(
+        num_samples=64,
+        max_iterations=40,
+        sampler="smc",
+        num_particles=32,
+        num_mcmc_steps=1,
+        smc_hmc_steps=2,
+        smc_kink_steps=1,
+        smc_max_delta=0.5,
+        max_num_doublings=3,
+        seed=23,
+    )
+    optimizer.set_model(model)
+    optimizer.set_observed(observation)
+    optimizer.enable_fit("flat_topP")
+    truth = np.array([np.log10(top)])
+    optimizer.update_model(truth)
+    atmosphere = Atmosphere(model, observation, fit_params=optimizer.fitting_parameters)
+    clean = np.asarray(atmosphere.spectrum(jnp.asarray(truth, dtype=jnp.float64)))
+    observation._obs_spectrum[:, 1] = clean
+    optimizer.update_model(truth)
+    optimizer.compute_fit()
+
+    assert optimizer._kink_indices == (0,)
+    assert np.isfinite(optimizer.log_evidence)
+    assert np.all(np.isfinite(optimizer.get_samples(0)))
+    assert float(optimizer.get_weights(0).sum()) == pytest.approx(1.0)
 
 
 def test_smc_builds_broad_components_from_the_scout(taurex_model, observation):

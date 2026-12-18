@@ -23,6 +23,26 @@ import jax.numpy as jnp
 
 Array = jax.Array
 
+_HYDROSTATIC_Y_FLOOR = 1e-100
+"""Smallest reciprocal radius ``R/r`` allowed in the hydrostatic recursion.
+
+``y = R/r`` decreases monotonically with altitude. A valid retrieval
+atmosphere stays many orders of magnitude above this floor; a hot, extended,
+low-gravity corner of the prior can drive it below it, which is where the
+original squared-radius recursion overflowed to inf/nan. Marking that point
+non-finite keeps the existing zero-weight likelihood treatment without changing
+any finite model value.
+"""
+
+_HYDROSTATIC_MAX_ALTITUDE = 1e100
+"""Altitude cap used only to keep the reference recursion finite.
+
+The valid domain never approaches this value. For a point in the divergent
+corner the reference arithmetic would square a growing altitude and overflow;
+clipping the intermediate altitude keeps it finite until the reciprocal-radius
+mask marks the whole atmosphere non-finite.
+"""
+
 
 def as_array(value: t.Any, dtype: jnp.dtype = jnp.float64) -> Array:
     """Convert a python/array value to an array of the working dtype.
@@ -446,30 +466,76 @@ def altitude_gravity_scaleheight(
     surface_gravity = (G * planet_mass) / planet_radius**2
     first_scaleheight = (KBOLTZ * temperature[0]) / (mu[0] * surface_gravity)
 
+    # The diagnostic recursion in y = R/r (see the module constants):
+    #   r_i = r_{i-1} + H_{i-1} L_i, H_{i-1} = kT r_{i-1}^2 / (mu G M)
+    #   y_i = y_{i-1}^2 / (y_{i-1} + a_i), a_i = R L_i k T_{i-1} / (mu G M)
+    # stays positive wherever the hydrostatic solution exists. It is evaluated
+    # only to decide validity; the reference altitude recursion below carries
+    # the values, so the finite domain keeps bit-for-bit the old arithmetic.
+    log_ratio = jnp.log(pressure_levels[:-1] / pressure_levels[1:])
+    coupling = planet_radius * KBOLTZ * temperature * log_ratio / (mu * G * planet_mass)
+    altitude_cap = _HYDROSTATIC_MAX_ALTITUDE
+    y_floor = _HYDROSTATIC_Y_FLOOR
+
     def step(carry, index):
-        """Advance the recursion by one layer."""
-        altitude_below, scaleheight_below = carry
+        """Advance the reference recursion and the reciprocal-radius guard."""
+        altitude_below, scaleheight_below, y, valid = carry
         deltaz = -scaleheight_below * jnp.log(
             pressure_levels[index] / pressure_levels[index - 1]
         )
-        altitude = altitude_below + deltaz
+        altitude_raw = altitude_below + deltaz
+        altitude = jnp.clip(altitude_raw, -altitude_cap, altitude_cap)
         # There is no layer above the last boundary, so the gravity and scale
         # height computed for it are dropped when the outputs are assembled.
         within = jnp.clip(index, 0, n_layers - 1)
         gravity = (G * planet_mass) / (planet_radius + altitude) ** 2
         scaleheight = (KBOLTZ * temperature[within]) / (mu[within] * gravity)
-        return (altitude, scaleheight), (deltaz, altitude, gravity, scaleheight)
 
-    _, (deltaz, upper_altitude, upper_gravity, upper_scaleheight) = jax.lax.scan(
-        step, (zero, first_scaleheight), jnp.arange(1, n_layers + 1)
-    )
+        safe_y = jnp.where(valid, y, jnp.ones_like(y))
+        a_i = coupling[index - 1]
+        denominator = safe_y + a_i
+        y_new = (
+            safe_y
+            * safe_y
+            / jnp.where(denominator > 0.0, denominator, jnp.ones_like(denominator))
+        )
+        valid_new = (
+            valid
+            & jnp.isfinite(y_new)
+            & jnp.isfinite(a_i)
+            & (y_new >= y_floor)
+            & (y_new > 0.0)
+        )
+        y_next = jnp.where(valid_new, y_new, jnp.ones_like(y_new))
+        return (altitude, scaleheight, y_next, valid_new), (
+            deltaz,
+            altitude,
+            gravity,
+            scaleheight,
+        )
 
-    return (
-        jnp.concatenate([jnp.zeros((1,), dtype=temperature.dtype), upper_altitude]),
-        jnp.concatenate([first_scaleheight[None], upper_scaleheight[:-1]]),
-        jnp.concatenate([surface_gravity[None], upper_gravity[:-1]]),
-        deltaz,
+    (_, _, _, valid), (upper_deltaz, upper_altitude, upper_gravity, upper_scale) = (
+        jax.lax.scan(
+            step,
+            (
+                zero,
+                first_scaleheight,
+                jnp.ones((), dtype=temperature.dtype),
+                jnp.ones((), dtype=bool),
+            ),
+            jnp.arange(1, n_layers + 1),
+        )
     )
+    altitude_all = jnp.concatenate(
+        [jnp.zeros((1,), dtype=temperature.dtype), upper_altitude]
+    )
+    scaleheight_all = jnp.concatenate([first_scaleheight[None], upper_scale[:-1]])
+    gravity_all = jnp.concatenate([surface_gravity[None], upper_gravity[:-1]])
+    altitude_all = jnp.where(valid, altitude_all, jnp.nan)
+    scaleheight_all = jnp.where(valid, scaleheight_all, jnp.nan)
+    gravity_all = jnp.where(valid, gravity_all, jnp.nan)
+    upper_deltaz = jnp.where(valid, upper_deltaz, jnp.nan)
+    return altitude_all, scaleheight_all, gravity_all, upper_deltaz
 
 
 def path_matrix(

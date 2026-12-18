@@ -146,6 +146,138 @@ the output and post-processing code is the same as for the nested samplers.
 ``smc`` additionally fills ``log_evidence`` and ``log_evidence_error`` and
 writes them under ``GlobalStats`` in the output file.
 
+Modelling problems that affect gradient samplers
+------------------------------------------------
+
+The differentiable model deliberately reproduces TauREx's numpy forward model
+rather than replacing it with a smoother approximation. Two features of that
+model are numerically awkward for gradient-based samplers and are worth
+documenting explicitly, because they are model choices as much as sampler
+issues.
+
+Piecewise-linear FlatMie cloud boundary
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``FlatMie`` treats the cloud deck as a grey absorber between
+``flat_topP`` and ``flat_bottomP``. On the discrete log-pressure grid, layer
+``k`` receives the overlap
+
+.. math::
+
+    w_k = \max(0,\ \min(p_{k+1}, p_{\mathrm{top}})
+                    - \max(p_k, p_{\mathrm{bottom}})).
+
+The layer cross-section is ``w_k / max_j w_j`` times ``flat_mix_ratio``,
+where ``p_k`` are log-pressure level boundaries. This matches
+``FlatMieContribution.prepare_each`` to round-off. The function is continuous
+in ``log10(flat_topP)``, but its slope jumps whenever the cloud top crosses a
+pressure-layer edge, and the normalisation by ``max_j w_j`` adds further
+non-differentiable switches. The spectrum is therefore piecewise linear, not
+``C^1``, in the fitted cloud boundary.
+
+Gradient samplers do not fail because the values are wrong; they fail because
+the local Hessian across a slope jump is not a useful description of the
+posterior. On the 50k retrieval the Laplace covariance had a condition ratio
+of about three million, finite-difference Hessians mixed the cloud direction
+with the rest of the covariance, and the HMC step collapsed to a few
+thousandths of a posterior standard deviation. Most prior draws also sit near
+some layer edge (only 26 of 8,083 scout draws passed the smooth-gradient
+screen). MultiNest does not use gradients, so it is not affected by this
+geometry.
+
+Smoothing the overlap (for example with a sigmoid) is **not** a drop-in fix:
+compared with the numpy model it changes the transit depth by up to 3.5% for
+the thick deck used here, far above the measurement errors, and so changes the
+likelihood, posterior and evidence. The exact piecewise-linear overlap is kept
+deliberately.
+
+How SMC handles it now
+^^^^^^^^^^^^^^^^^^^^^^
+
+- The exact forward model remains the target for every likelihood evaluation,
+  importance weight and Metropolis test.
+- ``LaplaceOptimizer`` detects fitted FlatMie boundary parameters
+  (``flat_topP`` and ``flat_bottomP``, including the ``log_`` fit-name prefix)
+  and supplements every SMC MCMC transition with a gradient-free symmetric
+  random-walk Metropolis update on those coordinates in unconstrained space.
+  The proposal uses only the exact target density, so it leaves the posterior
+  invariant and can cross the slope jumps.
+- The coordinate step size is the one-dimensional Gaussian random-walk optimum
+  ``2.38`` times the conditional posterior standard deviation, obtained from
+  the inverse metric diagonal. It is controlled by ``smc_kink_steps`` (default
+  ``3``) and ``smc_kink_scale`` (default ``1``). Setting ``smc_kink_steps = 0``
+  disables the additional move.
+- The SMC adaptive proposal and population-based metric also avoid relying on
+  the kinked Hessian as the sole description of the posterior geometry.
+
+If the model itself is changed later, the physically cleaner alternatives
+are to treat the cloud boundary as a continuous pressure integral or to use a
+smoothly interpolated overlap. Either choice changes the forward values or
+their discretisation and must be revalidated against the numpy model, the
+data and the retrieved posterior.
+
+Hydrostatic blow-up in the hot, extended corner
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a spherical atmosphere with isothermal temperature and
+``g(r) = GM / r^2``, hydrostatic equilibrium gives
+
+.. math::
+
+    \frac{dP}{P} = -\frac{\mu g}{k_B T}\,dr
+    \quad\Longrightarrow\quad
+    \ln\frac{P(r)}{P_{\mathrm{bot}}}
+    = \frac{R}{H}\left(\frac{R}{r} - 1\right),
+    \qquad
+    H = \frac{k_B T R^2}{G M \mu}.
+
+As ``r`` goes to infinity the largest possible pressure drop is therefore
+``-R/H``. If the requested top pressure satisfies
+``ln(P_top/P_bot) < -R/H``, no finite altitude reaches it. For the 50k model
+(``M = 0.12 M_J``, ``T`` up to 3000 K, ``R_p`` up to 1.5 ``R_J``) the ratio
+``R/H`` is about 13, while the pressure grid from ``1e6`` Pa to ``1e-2`` Pa
+asks for a drop of ``ln 1e-8``, about 18.4. In that corner the discrete
+altitude recursion runs away, squared radii overflow and the old arithmetic
+returns ``inf``/``nan``; the likelihood sanitisation then gives the point
+zero weight, which is why it appeared as ``-inf``. It is a hydrostatic-domain
+boundary in an extreme corner of the prior, not an opacity or cloud problem,
+and the posterior carries effectively no mass there. The numpy reference path
+still uses the original arithmetic and can emit overflow warnings at the same
+points.
+
+How it is handled now
+^^^^^^^^^^^^^^^^^^^^^
+
+The differentiable hydrostatic routine evaluates a reciprocal-radius
+diagnostic recursion, ``y = R / r``,
+
+.. math::
+
+    y_i = \frac{y_{i-1}^2}{y_{i-1} + a_i},
+    \qquad
+    a_i = \frac{R L_i k_B T_{i-1}}{\mu_{i-1} G M},
+    \qquad
+    L_i = \ln\frac{P_{i-1}}{P_i}.
+
+It stays positive wherever the hydrostatic solution exists and detects
+divergence before a squared radius overflows. On the valid domain the
+reference altitude arithmetic carries the values, so existing spectra and
+gradients are unchanged; the reciprocal-radius result is used only as the
+guard, and the intermediate altitude is capped solely to keep the divergent
+branch finite until it is marked non-finite. A marked atmosphere returns
+non-finite geometry and the existing likelihood sanitisation gives it zero
+weight, the same target as before, but without overflow warnings or a NaN
+poisoning the valid branch.
+
+Clamping those points to a finite value, or silently narrowing the prior
+bounds, would change the likelihood or prior normalisation and therefore the
+evidence. That is why the invalid region is kept as a zero-likelihood domain
+rather than replaced. If the model itself is revised later, one could instead
+change the pressure-grid/prior domain, truncate the unattainable pressure
+levels explicitly, or use a more general non-isothermal hydrostatic
+integration; each is a model change and must be matched to the numpy model and
+revalidated.
+
 Current limitations
 -------------------
 
