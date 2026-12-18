@@ -974,6 +974,21 @@ def test_smc_refreshes_the_resampled_particles_at_beta_one(taurex_model, observa
     assert np.isfinite(optimizer.log_evidence)
 
 
+def test_collapsed_proposal_cannot_start_the_smc_ladder_above_zero():
+    """A proposal with ESS one must fall back to the prior start."""
+    from taurex.differentiability.optimizer import _smc_proposal_start_ess_floor
+
+    particles = 4096
+    target = 0.6 * particles
+    floor = _smc_proposal_start_ess_floor(particles, target, 1.0)
+    # The old floor was two particles, which let a collapsed proposal restart
+    # the ladder at beta=0.45 with no ensemble diversity.
+    assert floor >= 0.1 * particles
+    healthy = _smc_proposal_start_ess_floor(particles, target, 2000.0)
+    assert healthy <= 0.25 * target
+    assert healthy >= floor
+
+
 def test_ensemble_stretch_sweeps_keep_a_correlated_target():
     """The red-black stretch kernel preserves a strongly correlated Gaussian."""
     from taurex.differentiability.optimizer import _ensemble_stretch_sweeps

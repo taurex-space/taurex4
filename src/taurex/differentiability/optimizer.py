@@ -278,6 +278,43 @@ SMC fit is allowed.
 """
 
 
+def _smc_proposal_start_ess_floor(
+    particles_count: int,
+    target_count: float,
+    proposal_ess: float,
+) -> float:
+    """Minimum effective sample size for a proposal-based start.
+
+    The proposal can start the ladder above ``beta = 0`` only where its
+    reweighted particles are still a usable cloud. The old floor scaled with
+    ``proposal_ess`` and bottomed out at two particles, so a collapsed
+    proposal whose ESS was one could still be restarted at a high beta with
+    two effective particles; the ensemble then had no diversity to explore
+    and froze in whichever metastable point survived.
+
+    Parameters
+    ----------
+    particles_count:
+        Total particle count
+
+    target_count:
+        Target ESS at the end of a tempering stage
+
+    proposal_ess:
+        ESS of the full-beta proposal weights
+
+    Returns
+    -------
+    float:
+        Minimum ESS the reweighted proposal must retain at the chosen beta
+    """
+    return max(
+        2.0,
+        0.1 * particles_count,
+        min(0.25 * target_count, 0.5 * max(proposal_ess, 2.0)),
+    )
+
+
 def _tempered_log_weights(
     beta: float, log_like: npt.NDArray[np.float64]
 ) -> npt.NDArray[np.float64]:
@@ -3867,17 +3904,31 @@ class LaplaceOptimizer(Optimizer):
                     jax.block_until_ready(batched_likelihood(jnp.asarray(positions)))
                 )
 
-        self.info(
-            "SMC: %d particles on %d rank(s), %d per rank, estimated %.0f MB "
-            "per particle, batches of %s, HMC %d leapfrogs x %d transition(s)",
-            particles_count,
-            size,
-            chunk,
-            per_particle / 1e6,
-            "all" if vectorised_batch == 0 else str(vectorised_batch),
-            self.smc_hmc_steps,
-            self.num_mcmc_steps,
-        )
+        if self.smc_ensemble_sweeps > 0:
+            self.info(
+                "SMC: %d particles on %d rank(s), %d per rank, estimated %.0f "
+                "MB per particle, batches of %s, %d ensemble stretch "
+                "sweep(s) per stage",
+                particles_count,
+                size,
+                chunk,
+                per_particle / 1e6,
+                "all" if vectorised_batch == 0 else str(vectorised_batch),
+                self.smc_ensemble_sweeps,
+            )
+        else:
+            self.info(
+                "SMC: %d particles on %d rank(s), %d per rank, estimated %.0f "
+                "MB per particle, batches of %s, HMC %d leapfrogs x %d "
+                "transition(s)",
+                particles_count,
+                size,
+                chunk,
+                per_particle / 1e6,
+                "all" if vectorised_batch == 0 else str(vectorised_batch),
+                self.smc_hmc_steps,
+                self.num_mcmc_steps,
+            )
         self.info(
             "SMC: running on %s; the particle axis is the only parallel one, "
             "the leapfrog steps and tempering stages are sequential",
@@ -4524,11 +4575,13 @@ class LaplaceOptimizer(Optimizer):
                     proposal_ess,
                     particles_count,
                 )
-            else:
-                # The proposal is not good enough to skip HMC. Start tempering
-                # at the furthest point where the weights still have a usable
-                # effective sample; HMC moves what survives, and the initial
-                # ESS is carried in the evidence error rather than hidden.
+            elif proposal_ess >= polish_count:
+                # The proposal is not good enough to skip tempering, but it is
+                # not collapsed either. Start at the furthest beta whose
+                # reweighted particles are still a usable cloud, requiring a
+                # meaningful effective sample rather than the old two-particle
+                # floor. A proposal below the polish floor skips this branch
+                # entirely and tempers from the prior with a full diverse cloud.
                 grid = np.linspace(0.0, 1.0, 21)[:-1]
                 ess_grid = np.array(
                     [
@@ -4540,9 +4593,8 @@ class LaplaceOptimizer(Optimizer):
                         for beta in grid
                     ]
                 )
-                usable = max(
-                    2.0,
-                    min(0.25 * target_count, 0.5 * max(proposal_ess, 2.0)),
+                usable = _smc_proposal_start_ess_floor(
+                    particles_count, target_count, proposal_ess
                 )
                 qualifying = grid[ess_grid >= usable]
                 beta0 = float(qualifying.max()) if qualifying.size else 0.0
