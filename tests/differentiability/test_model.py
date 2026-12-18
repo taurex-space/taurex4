@@ -16,6 +16,7 @@ from taurex.differentiability import Atmosphere
 
 from .conftest import add_flat_deck
 from .conftest import add_leemie_deck
+from .conftest import add_smooth_flat_deck
 from .conftest import build_model
 from .conftest import build_thin_model
 from .conftest import compile_fit_params
@@ -331,6 +332,76 @@ def test_flat_mie_matches_numpy_model(data_path, observation, windowed, mix_rati
     _, expected, _, _ = model.model(wngrid=observation.wavenumberGrid)
 
     np.testing.assert_allclose(np.asarray(depth), expected, rtol=1e-10, atol=0.0)
+
+
+def test_smooth_flat_mie_keyword_is_selectable():
+    """The smooth flat cloud is discoverable from its input keyword."""
+    from taurex.contributions import Contribution
+    from taurex.contributions import SmoothFlatMieContribution
+    from taurex.parameter.classfactory import ClassFactory
+
+    factory = ClassFactory()
+    assert (
+        factory.find_klass_from_keyword("smooth_flatmie", Contribution)
+        is SmoothFlatMieContribution
+    )
+    assert (
+        factory.find_klass_from_keyword("SmoothFlatMie", Contribution)
+        is SmoothFlatMieContribution
+    )
+
+
+@pytest.mark.parametrize("windowed", [False, True])
+@pytest.mark.parametrize("mix_ratio", [1e-30, 1e-14, 1.0])
+def test_smooth_flat_mie_matches_numpy_model(
+    data_path, observation, windowed, mix_ratio
+):
+    """The smooth flat deck plan reproduces the numpy contribution."""
+    model = build_thin_model()
+    if windowed:
+        bottom, top = layer_midpoints(model)
+    else:
+        bottom = top = -1.0
+    add_smooth_flat_deck(model, bottom, top, mix_ratio=mix_ratio)
+
+    atmosphere = Atmosphere(model, observation, fit_params=[])
+    theta = jnp.zeros(0, dtype=jnp.float64)
+    _, depth = atmosphere.native_spectrum(theta)
+
+    _, expected, _, _ = model.model(wngrid=observation.wavenumberGrid)
+
+    np.testing.assert_allclose(np.asarray(depth), expected, rtol=1e-10, atol=0.0)
+
+
+def test_smooth_flat_mie_boundary_has_a_continuous_gradient(data_path, observation):
+    """The smooth cloud boundary differentiates and agrees with finite differences."""
+    model = build_thin_model()
+    bottom, top = layer_midpoints(model)
+    add_smooth_flat_deck(model, bottom, top, mix_ratio=1e-8)
+
+    names = ("flat_topP", "flat_bottomP")
+    fit_params = compile_fit_params(model, observation, names)
+    atmosphere = Atmosphere(model, observation, fit_params=fit_params)
+
+    # Move the top inside a layer, away from the edge where smootherstep is flat.
+    start = np.array([np.log10(top) + 0.02 * np.log10(10.0), np.log10(bottom)])
+    point = jnp.asarray(start, dtype=jnp.float64)
+    analytic = np.asarray(jax.grad(atmosphere.chi_squared)(point)).copy()
+
+    steps = np.array([1e-4, 1e-4])
+    numeric = np.zeros_like(analytic)
+    for index in range(start.shape[0]):
+        offset = np.zeros_like(start)
+        offset[index] = steps[index]
+        plus = jnp.asarray(start + offset, dtype=jnp.float64)
+        minus = jnp.asarray(start - offset, dtype=jnp.float64)
+        numeric[index] = float(
+            atmosphere.chi_squared(plus) - atmosphere.chi_squared(minus)
+        ) / (2.0 * steps[index])
+
+    np.testing.assert_allclose(analytic, numeric, rtol=1e-5)
+    hessian = np.asarray(jax.jit(jax.hessian(atmosphere.chi_squared))(point))
+    assert np.all(np.isfinite(hessian))
 
 
 def test_leemie_forward_pass_compiles(data_path, observation):

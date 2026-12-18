@@ -6,6 +6,7 @@ from .cia import contribute_cia
 from .contribution import Contribution
 from .contribution import contribute_tau
 from .flatmie import FlatMieContribution
+from .flatmie import SmoothFlatMieContribution
 from .hm import HydrogenIon
 from .leemie import LeeMieContribution
 from .pymiescatt_grid import PyMieScattGridExtinctionContribution
@@ -22,6 +23,7 @@ __all__ = [
     "LeeMieContribution",
     "PyMieScattGridExtinctionContribution",
     "FlatMieContribution",
+    "SmoothFlatMieContribution",
     "HydrogenIon",
     "contribute_tau",
     "contribute_cia",

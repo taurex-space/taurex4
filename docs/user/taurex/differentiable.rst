@@ -75,7 +75,9 @@ Samplers
       - No
     * - ``smc``
       - Adaptive tempered sequential Monte Carlo with a fixed-length HMC
-        kernel. Returns the posterior and the Bayesian evidence.
+        kernel, or with the gradient-free affine-invariant ensemble stretch
+        kernel when ``smc_ensemble_sweeps > 0``. Returns the posterior and the
+        Bayesian evidence.
       - Yes
 
 ``smc`` also accepts ``smc_start = prior`` to explore a second mode the mode
@@ -104,6 +106,12 @@ Main options
   number of chains.
 - ``smc_target_ess`` and ``smc_hmc_steps``: the SMC effective-sample target
   and the leapfrog count.
+- ``smc_ensemble_sweeps`` and ``smc_ensemble_a``: gradient-free
+  Goodman--Weare stretch sweeps per SMC stage and their stretch parameter.
+  A positive sweep count replaces the HMC kernel with an affine-invariant
+  ensemble kernel that needs one forward likelihood per particle per sweep
+  and no metric; the final ``smc_refresh_steps`` become extra sweeps at
+  ``beta = 1``.
 
 The full list of arguments and their meaning is in the
 :class:`~taurex.differentiability.LaplaceOptimizer` API documentation.
@@ -209,6 +217,13 @@ How SMC handles it now
   disables the additional move.
 - The SMC adaptive proposal and population-based metric also avoid relying on
   the kinked Hessian as the sole description of the posterior geometry.
+- With ``smc_ensemble_sweeps > 0`` the SMC rejuvenation is the Goodman--Weare
+  stretch move instead of HMC. It is gradient-free, leaves the exact target
+  invariant, and is affine invariant, so the piecewise-linear cloud boundary
+  and the strong posterior correlations are sampled without differentiating
+  either. Each sweep evaluates only forward likelihoods and costs one
+  likelihood per particle, which is far cheaper than a gradient transition on
+  the same model.
 
 If the model itself is changed later, the physically cleaner alternatives
 are to treat the cloud boundary as a continuous pressure integral or to use a

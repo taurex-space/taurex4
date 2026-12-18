@@ -190,3 +190,78 @@ class FlatMieContribution(Contribution):
     def input_keywords(cls) -> t.Tuple[str]:
         """Return input keywords for the contribution."""
         return ("FlatMie",)
+
+
+class SmoothFlatMieContribution(FlatMieContribution):
+    """Flat, grey absorption with a smooth pressure boundary.
+
+    This is the differentiable-friendly version of :class:`FlatMieContribution`.
+    The overlap of each layer with the cloud deck is converted to a layer
+    fraction and passed through a quintic smootherstep. The result is a
+    compactly supported, twice differentiable function of the two boundary
+    pressures: the opacity changes smoothly inside the partially filled edge
+    layers and stays exactly zero outside the deck, so no cloud opacity leaks
+    into the layers above or below it. Unlike the original overlap, it does not
+    divide by the largest layer weight; layer fractions are normalised by each
+    layer's own log-pressure width.
+
+    """
+
+    def prepare_each(
+        self, model: OneDForwardModel, wngrid: npt.NDArray[np.float64]
+    ) -> t.Generator[t.Tuple[str, npt.NDArray[np.float64]], None, None]:
+        """Compute the smooth flat opacity for the pressure region.
+
+        Parameters
+        ----------
+        model: :class:`~taurex.model.model.ForwardModel`
+            Forward model
+
+        wngrid: :obj:`array`
+            Wavenumber grid
+
+        Yields
+        ------
+        component: :obj:`tuple` of type (str, :obj:`array`)
+            ``Flat`` and the weighted mie opacity.
+
+        """
+        self._nlayers = model.nLayers
+        self._ngrid = wngrid.shape[0]
+
+        pressure_levels = model.pressure.pressure_profile_levels[::-1]
+        if self.mieBottomPressure < 0:
+            bottom_pressure = np.log10(pressure_levels.max())
+        else:
+            bottom_pressure = np.log10(self.mieBottomPressure)
+        if self.mieTopPressure < 0:
+            top_pressure = np.log10(pressure_levels.min())
+        else:
+            top_pressure = np.log10(self.mieTopPressure)
+        pressure_levels = np.log10(pressure_levels)
+
+        p_left = pressure_levels[:-1]
+        p_right = pressure_levels[1:]
+        low, high = sorted([top_pressure, bottom_pressure])
+
+        overlap = np.clip(
+            np.minimum(p_right, high) - np.maximum(p_left, low), 0.0, None
+        )
+        layer_width = np.abs(p_right - p_left)
+        fraction = np.clip(overlap / layer_width, 0.0, 1.0)
+        weight = fraction**3 * (fraction * (6.0 * fraction - 15.0) + 10.0)
+
+        sigma_xsec = np.zeros(
+            shape=(self._nlayers, self._ngrid), dtype=get_float_dtype()
+        )
+        np.multiply(weight[:, None], self.mieMixing, out=sigma_xsec)
+        sigma_xsec = sigma_xsec[::-1]
+
+        self.sigma_xsec = sigma_xsec
+
+        yield "Flat", sigma_xsec
+
+    @classmethod
+    def input_keywords(cls) -> t.Tuple[str, ...]:
+        """Return input keywords for the smooth flat cloud contribution."""
+        return ("SmoothFlatMie", "FlatMieSmooth", "smooth_flatmie")

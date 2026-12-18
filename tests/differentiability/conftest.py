@@ -272,6 +272,33 @@ def add_flat_deck(model, bottom, top, mix_ratio=1e-8):
     model.build()
 
 
+def add_smooth_flat_deck(model, bottom, top, mix_ratio=1e-8):
+    """Add a smooth flat cloud deck and collect its fitting parameters.
+
+    Parameters
+    ----------
+    model:
+        The model to add the contribution to
+
+    bottom, top:
+        Boundary pressures in Pa; a negative value leaves that end open
+
+    mix_ratio:
+        Grey cross-section of the deck
+
+    """
+    from taurex.contributions import SmoothFlatMieContribution
+
+    model.add_contribution(
+        SmoothFlatMieContribution(
+            flat_mix_ratio=mix_ratio,
+            flat_bottomP=bottom,
+            flat_topP=top,
+        )
+    )
+    model.build()
+
+
 def compile_fit_params(model, observation, names):
     """Compile the named fitting parameters of a model and observation."""
     from taurex.optimizer.optimizer import compile_params

@@ -38,6 +38,7 @@ from taurex.contributions import CIAContribution
 from taurex.contributions import FlatMieContribution
 from taurex.contributions import LeeMieContribution
 from taurex.contributions import RayleighContribution
+from taurex.contributions import SmoothFlatMieContribution
 from taurex.core.priors import PriorMode
 from taurex.types import get_float_dtype
 
@@ -785,6 +786,49 @@ class FlatMiePlan(ContributionPlan):
         return _log_boundary(self._atmosphere, values, name, fallback)
 
 
+class SmoothFlatMiePlan(FlatMiePlan):
+    """Flat, grey absorption with a compact, smooth layer overlap.
+
+    Matches :class:`taurex.contributions.flatmie.SmoothFlatMieContribution`.
+    Each layer overlap is converted to a fraction of the layer and passed
+    through the quintic smootherstep, whose first and second derivatives vanish
+    at an empty and a full layer. That makes the cloud cross-section twice
+    differentiable as a boundary crosses a pressure-level edge without letting
+    any opacity leak into layers outside the deck.
+
+    Parameters
+    ----------
+    atmosphere:
+        The atmosphere the plan belongs to, used to read parameter values
+
+    pressure_levels:
+        Pressure level boundaries in Pa
+
+    """
+
+    name = "SmoothFlatMie"
+
+    def sigma(self, values, thermal):
+        """Cross-section of the smooth cloud deck."""
+        read = self._atmosphere._value
+        top = self._boundary(values, "flat_topP", self._fallback_surface())
+        bottom = self._boundary(values, "flat_bottomP", self._fallback_top())
+        low = jnp.minimum(top, bottom)
+        high = jnp.maximum(top, bottom)
+
+        p_left = self._log_levels[:-1]
+        p_right = self._log_levels[1:]
+        overlap = jnp.clip(
+            jnp.minimum(p_right, high) - jnp.maximum(p_left, low), 0.0, None
+        )
+        layer_width = jnp.abs(p_right - p_left)
+        fraction = jnp.clip(overlap / layer_width, 0.0, 1.0)
+        window = fraction**3 * (fraction * (6.0 * fraction - 15.0) + 10.0)
+
+        sigma = window[:, None] * read(values, "flat_mix_ratio")
+        return sigma[::-1]
+
+
 class LeeMiePlan(ContributionPlan):
     r"""Mie scattering after Lee et al. 2013 inside a pressure window.
 
@@ -1288,6 +1332,8 @@ class Atmosphere:
                 self._plans.append(self._rayleigh_plan())
             elif isinstance(contribution, CIAContribution):
                 self._plans.append(self._cia_plan(contribution))
+            elif isinstance(contribution, SmoothFlatMieContribution):
+                self._plans.append(SmoothFlatMiePlan(self, self._pressure_levels))
             elif isinstance(contribution, FlatMieContribution):
                 self._plans.append(FlatMiePlan(self, self._pressure_levels))
             elif isinstance(contribution, LeeMieContribution):
@@ -1302,7 +1348,7 @@ class Atmosphere:
                 raise NotImplementedError(
                     "The differentiable model does not implement "
                     f"{type(contribution).__name__}; it supports Absorption, "
-                    "Rayleigh, CIA, FlatMie and LeeMie."
+                    "Rayleigh, CIA, FlatMie, SmoothFlatMie and LeeMie."
                 )
 
     def _absorption_plan(self) -> AbsorptionPlan:

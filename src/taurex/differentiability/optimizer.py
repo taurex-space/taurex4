@@ -219,23 +219,27 @@ draws (Vehtari et al. 2024), so the shortcut is refused and the particles are
 tempered instead.
 """
 
-_SMC_ADAPT_ESS_FRACTION = 0.2
+_SMC_ADAPT_ESS_FRACTION = 0.005
 """Effective fraction kept when tempering weights for proposal adaptation.
 
 An importance sample whose ESS has collapsed onto one particle cannot be used
 to fit a proposal: every resampled centre would be the same point. Raising the
 log weights to a power ``alpha <= 1`` interpolates between a uniform cloud
 (``alpha = 0``) and the true weights (``alpha = 1``); the adaptation uses the
-largest ``alpha`` whose ESS stays at this fraction of the particles.
+largest ``alpha`` whose ESS stays at this fraction of the particles. A small
+fraction is essential: at 20% of the particles the tempered weights stay
+almost uniform over the proposal volume and the covariance never focuses,
+which is why the first adaptive attempt stayed at ESS 1--2.
 """
 
-_SMC_ADAPT_BANDWIDTH = 0.5
+_SMC_ADAPT_BANDWIDTH = 1.0
 """Student-t covariance scale of the adapted kernel components.
 
 Component centres are drawn from the tempered particle cloud. The kernel is
-scaled by this factor relative to the cloud covariance; with the four-degree
-Student-t variance factor of two, the mixture variance stays close to the
-cloud's while the polynomial tails keep the importance weights bounded.
+scaled by this factor relative to the cloud covariance; the four-degree
+Student-t already has twice the variance of its scale matrix, so a bandwidth
+below one made the adapted proposal narrower than the cloud it was fitted to
+and collapsed the weights instead of widening them.
 """
 
 _SMC_ADAPT_BROAD_MIX = 0.1
@@ -1051,6 +1055,17 @@ def _kde_proposal_components(
     covariance = covariance + ridge * np.eye(dimension)
     if not _is_positive_definite(covariance):
         return None
+    # With a small effective cloud (a few dozen particles in 11D) the weighted
+    # covariance can have numerically tiny eigenvalues in directions the cloud
+    # barely spans. Floor them relative to the average scale so the Student-t
+    # proposal stays full rank instead of being a needle in those directions.
+    eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+    eigenvalue_floor = max(
+        float(np.trace(covariance)) / max(dimension, 1) * 1e-5, 1e-10
+    )
+    eigenvalues = np.maximum(eigenvalues, eigenvalue_floor)
+    covariance = (eigenvectors * eigenvalues) @ eigenvectors.T
+    covariance = 0.5 * (covariance + covariance.T)
     component_covariance = covariance * float(bandwidth) ** 2
     if not _is_positive_definite(component_covariance):
         return None
@@ -1176,6 +1191,121 @@ def _coordinate_random_walk(
         logdensity = jnp.where(accept, proposal_logdensity, logdensity)
         accepted = accepted + accept.astype(position.dtype)
     return position, accepted / float(num_steps)
+
+
+def _ensemble_stretch_sweeps(
+    positions: npt.NDArray[np.float64],
+    log_like: npt.NDArray[np.float64],
+    log_prior: npt.NDArray[np.float64],
+    beta: float,
+    sweeps: int,
+    stretch: float,
+    seed: int,
+    prior_of: t.Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]],
+    likelihood_of: t.Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]],
+) -> t.Tuple[
+    npt.NDArray[np.float64],
+    npt.NDArray[np.float64],
+    npt.NDArray[np.float64],
+    float,
+]:
+    """Gradient-free affine-invariant ensemble stretch updates.
+
+    The move is the Goodman--Weare stretch move used by emcee. A random
+    partition into two halves is drawn each sweep and the halves are updated
+    in turn with the other half fixed; every particle proposes from a random
+    partner in the fixed half,
+
+        x' = x_partner + z (x - x_partner),
+
+    with ``z`` drawn from ``g(z) proportional to 1/sqrt(z)`` on
+    ``[1/a, a]`` and accepted with
+    ``log alpha = (d - 1) log z + log pi(x') - log pi(x)``. The kernel is
+    invariant for the exact target and affine invariant, so it mixes along
+    the strong degeneracies without a metric or a Hessian. It uses only
+    forward likelihood evaluations, so it also handles the piecewise-linear
+    FlatMie boundary and the ``-inf`` corners without derivative problems.
+
+    Parameters
+    ----------
+    positions:
+        Particle positions, shape ``(N, d)``
+
+    log_like:
+        Log likelihood of the particles at ``beta`` prior to the move
+
+    log_prior:
+        Log prior density (Jacobian included) of the particles
+
+    beta:
+        Current tempering parameter
+
+    sweeps:
+        Number of stretch sweeps to run
+
+    stretch:
+        Stretch parameter ``a``, normally ``2``
+
+    seed:
+        Seed for the deterministic proposals, shared by all MPI ranks
+
+    prior_of:
+        Batch log-prior evaluator
+
+    likelihood_of:
+        Batch log-likelihood evaluator (collective on a sharded run)
+
+    Returns
+    -------
+    positions, log_like, log_prior, acceptance:
+        Updated particles, their likelihoods and priors, and mean acceptance
+    """
+    pos = np.array(positions, dtype=float, copy=True)
+    ll = np.where(np.isfinite(log_like), np.asarray(log_like, float), -np.inf)
+    lp = np.where(np.isfinite(log_prior), np.asarray(log_prior, float), -np.inf)
+    count, dimension = pos.shape
+    if sweeps <= 0 or count < 2:
+        return pos, ll, lp, 0.0
+    rng = np.random.default_rng(int(seed))
+    total_accept = 0.0
+    total_proposals = 0
+    split = count // 2
+    for _ in range(int(sweeps)):
+        # Red-black partition: the complement of the active half stays fixed
+        # during each update, which is what makes the stretch kernel satisfy
+        # detailed balance for the joint target. A simultaneous update of all
+        # particles would miss the partner Jacobian and drift.
+        order = rng.permutation(count)
+        halves = (order[:split], order[split:])
+        for active, complement in ((halves[0], halves[1]), (halves[1], halves[0])):
+            if active.size == 0 or complement.size == 0:
+                continue
+            partners = complement[rng.integers(0, complement.size, size=active.size)]
+            uniform = rng.random(active.size)
+            z = ((stretch - 1.0) * uniform + 1.0) ** 2 / stretch
+            proposal = pos[partners] + z[:, None] * (pos[active] - pos[partners])
+            proposal_lp = np.asarray(prior_of(proposal), dtype=float)
+            proposal_ll = np.asarray(likelihood_of(proposal), dtype=float)
+            proposal_lp = np.where(np.isfinite(proposal_lp), proposal_lp, -np.inf)
+            proposal_ll = np.where(np.isfinite(proposal_ll), proposal_ll, -np.inf)
+            current_logp = lp[active] + _tempered_log_weights(beta, ll[active])
+            proposal_logp = proposal_lp + _tempered_log_weights(beta, proposal_ll)
+            current_finite = np.isfinite(current_logp)
+            proposal_finite = np.isfinite(proposal_logp)
+            log_alpha = np.where(
+                current_finite & proposal_finite,
+                (dimension - 1.0) * np.log(z) + proposal_logp - current_logp,
+                np.where(proposal_finite, np.inf, -np.inf),
+            )
+            accept = np.log(rng.random(active.size)) < log_alpha
+            accepted = active[accept]
+            pos[accepted] = proposal[accept]
+            ll[accepted] = proposal_ll[accept]
+            lp[accepted] = proposal_lp[accept]
+            total_accept += float(np.sum(accept))
+            total_proposals += int(active.size)
+    mean_accept = total_accept / max(total_proposals, 1)
+    return pos, ll, lp, mean_accept
 
 
 def _sanitise_log_likelihood(
@@ -1513,10 +1643,12 @@ class LaplaceOptimizer(Optimizer):
         smc_population_weight: t.Optional[float] = 0.5,
         smc_refresh_steps: t.Optional[int] = 0,
         smc_refresh_step: t.Optional[float] = 1.0,
-        smc_proposal_adapt: t.Optional[int] = 3,
+        smc_proposal_adapt: t.Optional[int] = 6,
         smc_proposal_components: t.Optional[int] = 16,
         smc_kink_steps: t.Optional[int] = 3,
         smc_kink_scale: t.Optional[float] = 1.0,
+        smc_ensemble_sweeps: t.Optional[int] = 0,
+        smc_ensemble_a: t.Optional[float] = 2.0,
         pilot_warmup: t.Optional[int] = 75,
         pilot_samples: t.Optional[int] = 0,
         pilot_blend: t.Optional[float] = None,
@@ -1902,7 +2034,7 @@ class LaplaceOptimizer(Optimizer):
 
         smc_proposal_adapt:
             Maximum number of adaptive importance-sampling iterations used when
-            the initial mode/scout mixture is rejected (default ``3``). Each
+            the initial mode/scout mixture is rejected (default ``6``). Each
             iteration tempers the weights just enough to keep
             ``_SMC_ADAPT_ESS_FRACTION`` of the particles effective, draws a
             kernel-mixture proposal around the tempered cloud and re-evaluates
@@ -1929,6 +2061,21 @@ class LaplaceOptimizer(Optimizer):
             Multiplier on that coordinate random-walk step (default ``1``,
             which is the ``2.38`` Gaussian random-walk optimum times the
             conditional scale).
+
+        smc_ensemble_sweeps:
+            Number of gradient-free ensemble stretch sweeps per SMC stage
+            (default ``0``, which keeps the HMC kernel). A positive value
+            replaces the per-particle HMC rejuvenation with the affine-
+            invariant Goodman--Weare stretch move: it uses one forward
+            likelihood per particle per sweep, handles the anisotropic
+            posterior and the piecewise-linear FlatMie boundary without a
+            metric or gradient, and is much cheaper when the Laplace Hessian
+            is unreliable. Final ``smc_refresh_steps`` become extra stretch
+            sweeps at ``beta = 1`` in this mode.
+
+        smc_ensemble_a:
+            Stretch parameter ``a`` of the ensemble move (default ``2``), the
+            usual emcee value.
 
         pilot_warmup:
             Warm-up steps of the short NUTS pilot that corrects the Laplace
@@ -2106,6 +2253,12 @@ class LaplaceOptimizer(Optimizer):
         self.smc_kink_scale = float(smc_kink_scale)
         if self.smc_kink_scale <= 0.0:
             raise ValueError(f"smc_kink_scale must be positive, not {smc_kink_scale!r}")
+        self.smc_ensemble_sweeps = max(0, int(smc_ensemble_sweeps))
+        self.smc_ensemble_a = float(smc_ensemble_a)
+        if self.smc_ensemble_a <= 1.0:
+            raise ValueError(
+                f"smc_ensemble_a must be greater than 1, not {smc_ensemble_a!r}"
+            )
         self.pilot_warmup = max(1, int(pilot_warmup))
         self.pilot_samples = max(0, int(pilot_samples))
         if self.pilot_samples == 1:
@@ -3670,14 +3823,38 @@ class LaplaceOptimizer(Optimizer):
             def likelihood_of(
                 positions: npt.NDArray[np.float64],
             ) -> npt.NDArray[np.float64]:
-                """Log likelihood of the global particles, one shard per rank."""
-                local = np.asarray(
-                    jax.block_until_ready(
-                        batched_likelihood(jnp.asarray(positions[local_slice]))
-                    )
+                """Log likelihood of the global particles, one shard per rank.
+
+                The host calls this with the full particle set and the
+                ensemble kernel calls it with a half-set, so the split is
+                computed from the input length. Shards are padded to a common
+                length before the allgather and trimmed afterwards, which keeps
+                every rank's compiled shape equal without sending variable-size
+                buffers.
+                """
+                positions = np.asarray(positions)
+                total = positions.shape[0]
+                if total == 0:
+                    return np.empty(0, dtype=float)
+                counts = np.full(size, total // size, dtype=np.int64)
+                counts[: total % size] += 1
+                covered = int(np.sum(counts[:rank]))
+                local_count = int(counts[rank])
+                max_count = int(counts.max())
+                padded = np.zeros(
+                    (max_count, positions.shape[1]), dtype=positions.dtype
                 )
-                pieces = comm.allgather(np.ascontiguousarray(local))
-                return np.concatenate(pieces, axis=0)
+                if local_count:
+                    padded[:local_count] = positions[covered : covered + local_count]
+                local = np.asarray(
+                    jax.block_until_ready(batched_likelihood(jnp.asarray(padded)))
+                )
+                gathered = np.full(max_count, -np.inf, dtype=float)
+                gathered[:local_count] = local[:local_count]
+                pieces = comm.allgather(np.ascontiguousarray(gathered))
+                return np.concatenate(
+                    [pieces[r][: int(counts[r])] for r in range(size)], axis=0
+                )
 
         else:
             comm = None
@@ -4062,6 +4239,7 @@ class LaplaceOptimizer(Optimizer):
             if (
                 proposal_ess < polish_count
                 and self.smc_proposal_adapt > 0
+                and self.smc_ensemble_sweeps == 0
                 and particles_count >= 4
             ):
                 # The fixed mixture failed. Adapt its support instead of
@@ -4086,10 +4264,15 @@ class LaplaceOptimizer(Optimizer):
                         adaptation_weights = _importance_weights_for_adaptation(
                             current_log_full, adapt_target_ess
                         )
+                    adaptation_ess = 1.0 / float(np.sum(adaptation_weights**2))
+                    n_components = min(
+                        self.smc_proposal_components,
+                        max(4, int(round(adaptation_ess))),
+                    )
                     components = _kde_proposal_components(
                         current_positions,
                         adaptation_weights,
-                        self.smc_proposal_components,
+                        n_components,
                         _SMC_ADAPT_BANDWIDTH,
                         (0 if self.seed is None else int(self.seed))
                         + 1777 * adapt_step,
@@ -4179,8 +4362,7 @@ class LaplaceOptimizer(Optimizer):
                     if best_adapted is None:
                         break
                     adapt_iterations = adapt_step
-                    if best_adapted[5] > current[5]:
-                        current = best_adapted
+                    current = best_adapted
                     if best_adapted[5] > proposal_ess:
                         (
                             positions,
@@ -4237,6 +4419,19 @@ class LaplaceOptimizer(Optimizer):
                         adapt_iterations,
                         proposal_ess,
                         particles_count,
+                    )
+                elif self.smc_ensemble_sweeps > 0:
+                    # The ensemble ladder is exact from any start, so it skips
+                    # the adaptation sweeps that only feed the HMC metric and
+                    # proposal; those sweeps would cost more than the early
+                    # stages they might save.
+                    self.info(
+                        "SMC: the mixture proposal keeps ESS %.0f/%d (below "
+                        "the polish floor %.0f); the ensemble ladder tempers "
+                        "from the prior",
+                        proposal_ess,
+                        particles_count,
+                        polish_count,
                     )
                 else:
                     self.warning(
@@ -4305,7 +4500,7 @@ class LaplaceOptimizer(Optimizer):
                     k_hat,
                     _SMC_MAX_KHAT,
                 )
-            polish = proposal_ess >= polish_count
+            polish = proposal_ess >= polish_count and k_hat <= _SMC_MAX_KHAT
             if polish:
                 # The weights are not good enough to use as they are, but they
                 # are good enough that resampling them and moving the particles
@@ -4345,7 +4540,10 @@ class LaplaceOptimizer(Optimizer):
                         for beta in grid
                     ]
                 )
-                usable = max(2.0, 0.25 * target_count)
+                usable = max(
+                    2.0,
+                    min(0.25 * target_count, 0.5 * max(proposal_ess, 2.0)),
+                )
                 qualifying = grid[ess_grid >= usable]
                 beta0 = float(qualifying.max()) if qualifying.size else 0.0
                 if beta0 > 0.0:
@@ -4421,6 +4619,25 @@ class LaplaceOptimizer(Optimizer):
             particles_count,
             start,
         )
+
+        if self.smc_ensemble_sweeps > 0:
+            return self._run_smc_ensemble(
+                prior_of=prior_of,
+                likelihood_of=likelihood_of,
+                transform_of=transform_of,
+                positions=positions,
+                log_weights=log_weights,
+                log_like=log_like,
+                beta0=beta0,
+                log_evidence=log_evidence,
+                log_evidence_variance=log_evidence_variance,
+                polish=polish,
+                particles_count=particles_count,
+                start=start,
+                proposal_ess=proposal_ess,
+                k_hat=k_hat,
+                adapt_iterations=adapt_iterations,
+            )
 
         if mpi:
             return self._run_smc_sharded(
@@ -4788,6 +5005,239 @@ class LaplaceOptimizer(Optimizer):
             particles_count,
             100.0 * ess_value / particles_count,
         )
+        return samples, weights
+
+    def _run_smc_ensemble(  # noqa: C901
+        self,
+        prior_of: t.Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]],
+        likelihood_of: t.Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]],
+        transform_of: t.Callable[[Array], Array],
+        positions: npt.NDArray[np.float64],
+        log_weights: npt.NDArray[np.float64],
+        log_like: t.Optional[npt.NDArray[np.float64]],
+        beta0: float,
+        log_evidence: float,
+        log_evidence_variance: float,
+        polish: bool,
+        particles_count: int,
+        start: str,
+        proposal_ess: float,
+        k_hat: float,
+        adapt_iterations: int,
+    ) -> t.Tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+        """Run tempered SMC with gradient-free ensemble stretch rejuvenation.
+
+        The stage accounting, adaptive tempering increment and evidence
+        accumulation are the same as the HMC path. Rejuvenation replaces the
+        HMC kernel with :func:`_ensemble_stretch_sweeps`, so a sweep costs one
+        forward likelihood per particle instead of ``smc_hmc_steps + 1``
+        gradients and is affine invariant for the very anisotropic, kinked
+        posterior. The likelihood callback is collective on a sharded run, so
+        every rank computes identical proposals and acceptances.
+        """
+        from scipy import special as scipy_special
+
+        from taurex.mpi import get_rank
+        from taurex.mpi import nprocs
+
+        rank = get_rank()
+        size = nprocs()
+        dtype = jnp.float64
+        positions = np.asarray(positions, dtype=float).copy()
+        log_like = (
+            likelihood_of(positions)
+            if log_like is None
+            else np.asarray(log_like, dtype=float)
+        )
+        log_like = np.where(np.isfinite(log_like), log_like, -np.inf)
+        log_prior = np.asarray(prior_of(positions), dtype=float)
+        log_prior = np.where(np.isfinite(log_prior), log_prior, -np.inf)
+        weights = np.exp(log_weights - scipy_special.logsumexp(log_weights))
+        beta = float(beta0)
+        log_z = float(log_evidence)
+        log_z_variance = float(log_evidence_variance)
+        stage = 0
+        ess_value = _effective_sample_size(log_weights)
+        accepted = 0.0
+        started = time.perf_counter()
+        base_seed = 0 if self.seed is None else int(self.seed)
+
+        def resample_indices(current_weights: npt.NDArray[np.float64], offset: int):
+            rng = np.random.default_rng(base_seed + offset)
+            points = (rng.random() + np.arange(particles_count)) / particles_count
+            cumulative = np.cumsum(current_weights / current_weights.sum())
+            cumulative[-1] = 1.0
+            return np.clip(np.searchsorted(cumulative, points), 0, particles_count - 1)
+
+        if polish:
+            indices = resample_indices(weights, 1)
+            positions = positions[indices]
+            log_like = log_like[indices]
+            log_prior = log_prior[indices]
+            sweeps = max(1, self.smc_ensemble_sweeps, self.smc_refresh_steps)
+            positions, log_like, log_prior, accepted = _ensemble_stretch_sweeps(
+                positions,
+                log_like,
+                log_prior,
+                1.0,
+                sweeps,
+                self.smc_ensemble_a,
+                base_seed + 7901,
+                prior_of,
+                likelihood_of,
+            )
+            weights = np.full(particles_count, 1.0 / particles_count)
+            ess_value = float(particles_count)
+            stage = 1
+            if rank == 0:
+                self.info(
+                    "SMC: polished the resampled proposal with %d ensemble "
+                    "stretch sweep(s) at beta=1 (acceptance %.2f)",
+                    sweeps,
+                    accepted,
+                )
+
+        while beta < 1.0 and stage < self.smc_max_steps:
+            stage += 1
+            indices = resample_indices(weights, 104729 * stage)
+            positions = positions[indices]
+            log_like = log_like[indices]
+            log_prior = log_prior[indices]
+            positions, log_like, log_prior, accepted = _ensemble_stretch_sweeps(
+                positions,
+                log_like,
+                log_prior,
+                beta,
+                self.smc_ensemble_sweeps,
+                self.smc_ensemble_a,
+                base_seed + 7919 * stage,
+                prior_of,
+                likelihood_of,
+            )
+            remaining = min(self.smc_max_delta, 1.0 - beta)
+            delta = _tempering_increment(log_like, self.smc_target_ess, remaining)
+            if self.smc_min_delta > 0.0:
+                delta = max(delta, min(self.smc_min_delta, remaining))
+            log_increment = _tempered_log_weights(delta, log_like)
+            log_z += float(
+                scipy_special.logsumexp(log_increment) - np.log(particles_count)
+            )
+            weights = np.exp(log_increment - scipy_special.logsumexp(log_increment))
+            ess_value = 1.0 / float(np.sum(weights**2))
+            log_z_variance += (
+                max(particles_count / max(ess_value, 1.0) - 1.0, 0.0) / particles_count
+            )
+            beta += delta
+            if rank == 0:
+                self.info(
+                    "SMC: stage %d, tempering %.4f, ESS %.0f/%d, acceptance "
+                    "%.2f, log Z %.3f, %.0f s elapsed (%s stretch sweeps, "
+                    "%d ranks)",
+                    stage,
+                    beta,
+                    ess_value,
+                    particles_count,
+                    accepted,
+                    log_z,
+                    time.perf_counter() - started,
+                    self.smc_ensemble_sweeps,
+                    size,
+                )
+
+        if ess_value < 0.1 * particles_count and rank == 0:
+            self.warning(
+                "SMC: the final effective sample size is %.0f of %d particles, "
+                "so the weighted quantiles and error bars carry the "
+                "information of about %.0f independent draws; raise "
+                "num_particles or smc_target_ess",
+                ess_value,
+                particles_count,
+                ess_value,
+            )
+
+        if beta < 1.0 and rank == 0:
+            self.warning(
+                "SMC stopped after %d stages with the tempering parameter at "
+                "%.4f instead of 1, so these particles and log Z %.3f "
+                "describe the tempered target, not the posterior. Raise "
+                "smc_max_steps or the particle count",
+                stage,
+                beta,
+                log_z,
+            )
+
+        refresh_steps_done = 0
+        refresh_accept = float("nan")
+        if beta >= 1.0 and not polish and self.smc_refresh_steps:
+            indices = resample_indices(weights, 7907)
+            positions = positions[indices]
+            log_like = log_like[indices]
+            log_prior = log_prior[indices]
+            positions, log_like, log_prior, refresh_accept = _ensemble_stretch_sweeps(
+                positions,
+                log_like,
+                log_prior,
+                1.0,
+                self.smc_refresh_steps,
+                self.smc_ensemble_a,
+                base_seed + 7913,
+                prior_of,
+                likelihood_of,
+            )
+            refresh_steps_done = self.smc_refresh_steps
+            ladder_ess = ess_value
+            weights = np.full(particles_count, 1.0 / particles_count)
+            if rank == 0:
+                self.info(
+                    "SMC: refreshed %d particles with %d ensemble stretch "
+                    "sweeps at beta=1 (mean acceptance %.2f); the ladder ESS "
+                    "was %.0f/%d",
+                    particles_count,
+                    self.smc_refresh_steps,
+                    refresh_accept,
+                    ladder_ess,
+                    particles_count,
+                )
+
+        self._log_evidence = log_z
+        self._log_evidence_error = float(np.sqrt(log_z_variance))
+        weights = weights / weights.sum()
+        self._smc_parameters = {
+            "start": start,
+            "beta0": beta0,
+            "proposal_ess": proposal_ess,
+            "k_hat": k_hat,
+            "adapt_iterations": adapt_iterations,
+            "stages": stage,
+            "gradient_evaluations": 0,
+            "batch_size": 0,
+            "hmc_steps": self.smc_hmc_steps,
+            "polish": polish,
+            "refresh_steps": refresh_steps_done,
+            "refresh_acceptance": refresh_accept,
+            "ensemble": True,
+            "ensemble_sweeps": self.smc_ensemble_sweeps,
+            "ensemble_a": self.smc_ensemble_a,
+            "ranks": size,
+            "particles": particles_count,
+        }
+        theta = transform_of(jnp.asarray(positions, dtype=dtype))
+        samples = np.asarray(theta[:, : self._n_physical]).copy()
+        if rank == 0:
+            self.info(
+                "SMC: finished after %d stages in %.0f s (%d ensemble stretch "
+                "sweeps/stage, %d ranks), log Z = %.3f +/- %.3f, final ESS "
+                "%.0f/%d (%.1f%%)",
+                stage,
+                time.perf_counter() - started,
+                self.smc_ensemble_sweeps,
+                size,
+                log_z,
+                self._log_evidence_error,
+                ess_value,
+                particles_count,
+                100.0 * ess_value / particles_count,
+            )
         return samples, weights
 
     def _run_smc_sharded(  # noqa: C901
@@ -7255,6 +7705,8 @@ class LaplaceOptimizer(Optimizer):
             opt.write_scalar("smc_hmc_steps", self.smc_hmc_steps)
             opt.write_scalar("smc_fit_tolerance", self.smc_fit_tolerance)
             opt.write_scalar("smc_max_iterations", self.smc_max_iterations)
+            opt.write_scalar("smc_ensemble_sweeps", self.smc_ensemble_sweeps)
+            opt.write_scalar("smc_ensemble_a", self.smc_ensemble_a)
             opt.write_string("smc_start", self.smc_start)
             if self._smc_parameters is not None:
                 for name in ("beta0", "proposal_ess", "stages"):

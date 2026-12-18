@@ -866,6 +866,8 @@ def test_smc_sampler_is_read_from_the_input_file():
             "smc_proposal_components": 8,
             "smc_kink_steps": 5,
             "smc_kink_scale": 0.7,
+            "smc_ensemble_sweeps": 3,
+            "smc_ensemble_a": 2.5,
         }
     )
 
@@ -881,6 +883,8 @@ def test_smc_sampler_is_read_from_the_input_file():
     assert optimizer.smc_proposal_components == 8
     assert optimizer.smc_kink_steps == 5
     assert optimizer.smc_kink_scale == pytest.approx(0.7)
+    assert optimizer.smc_ensemble_sweeps == 3
+    assert optimizer.smc_ensemble_a == pytest.approx(2.5)
     assert LaplaceOptimizer(num_samples=32).num_particles == 128
 
 
@@ -968,6 +972,107 @@ def test_smc_refreshes_the_resampled_particles_at_beta_one(taurex_model, observa
     assert np.all(np.isfinite(samples))
     assert float(np.std(samples[:, 0])) > 0.0
     assert np.isfinite(optimizer.log_evidence)
+
+
+def test_ensemble_stretch_sweeps_keep_a_correlated_target():
+    """The red-black stretch kernel preserves a strongly correlated Gaussian."""
+    from taurex.differentiability.optimizer import _ensemble_stretch_sweeps
+
+    rng = np.random.default_rng(0)
+    covariance = np.array([[1.0, 0.95, 0.0], [0.95, 1.0, 0.0], [0.0, 0.0, 4.0]])
+    precision = np.linalg.inv(covariance)
+    count = 512
+    positions = rng.multivariate_normal(np.zeros(3), covariance, size=count)
+
+    def log_prior(values):
+        return -0.5 * np.einsum("ni,ij,nj->n", values, precision, values)
+
+    def zero_like(values):
+        return np.zeros(values.shape[0])
+
+    moved, log_like, log_prior_out, acceptance = _ensemble_stretch_sweeps(
+        positions,
+        np.zeros(count),
+        log_prior(positions),
+        beta=1.0,
+        sweeps=8,
+        stretch=2.0,
+        seed=3,
+        prior_of=log_prior,
+        likelihood_of=zero_like,
+    )
+    assert moved.shape == positions.shape
+    assert log_like.shape == (count,)
+    assert log_prior_out.shape == (count,)
+    assert np.all(np.isfinite(moved))
+    assert 0.0 < acceptance <= 1.0
+    assert np.max(np.abs(moved.mean(axis=0))) < 0.25
+    empirical = np.cov(moved.T)
+    assert np.allclose(np.diag(empirical), np.diag(covariance), rtol=0.35)
+    assert abs(empirical[0, 1]) > 0.5 * empirical[0, 0]
+
+    # At beta = 0 an impossible likelihood carries no weight: 0 * -inf must be
+    # zero, not nan, and the move must still target the prior there.
+    with np.errstate(all="raise"):
+        zero_temp, _, _, zero_accept = _ensemble_stretch_sweeps(
+            positions,
+            np.full(count, -np.inf),
+            log_prior(positions),
+            beta=0.0,
+            sweeps=2,
+            stretch=2.0,
+            seed=5,
+            prior_of=log_prior,
+            likelihood_of=zero_like,
+        )
+    assert np.all(np.isfinite(zero_temp))
+    assert 0.0 < zero_accept <= 1.0
+
+
+def test_smc_ensemble_sweeps_replace_hmc(taurex_model, observation):
+    """Ensemble mode records its kernel and returns a finite posterior."""
+    optimizer = LaplaceOptimizer(
+        num_samples=200,
+        max_iterations=100,
+        sampler="smc",
+        num_particles=64,
+        smc_start="prior",
+        smc_ensemble_sweeps=2,
+        smc_ensemble_a=2.0,
+        smc_max_delta=0.5,
+        smc_refresh_steps=2,
+        smc_proposal_adapt=2,
+        max_num_doublings=4,
+        seed=19,
+    )
+    optimizer.set_model(taurex_model)
+    optimizer.set_observed(observation)
+    optimizer.enable_fit("planet_radius")
+
+    truth = np.array([1.07])
+    optimizer.update_model(truth)
+    atmosphere = Atmosphere(
+        taurex_model, observation, fit_params=optimizer.fitting_parameters
+    )
+    clean = np.asarray(atmosphere.spectrum(jnp.asarray(truth, dtype=jnp.float64)))
+    generator = np.random.default_rng(11)
+    observation._obs_spectrum[:, 1] = clean + generator.normal(0.0, 1e-4, clean.shape)
+    optimizer.update_model(truth)
+    optimizer.compute_fit()
+
+    assert optimizer.smc_parameters["ensemble"] is True
+    assert optimizer.smc_parameters["ensemble_sweeps"] == 2
+    assert optimizer.smc_parameters["refresh_steps"] == 2
+    samples = optimizer.get_samples(0)
+    weights = optimizer.get_weights(0)
+    assert samples.shape == (optimizer.num_particles, 1)
+    assert np.all(np.isfinite(samples))
+    assert np.allclose(weights, 1.0 / optimizer.num_particles)
+    assert np.isfinite(optimizer.log_evidence)
+    assert optimizer.log_evidence_error >= 0.0
+    sigma = float(np.std(samples[:, 0]))
+    assert sigma > 0.0
+    assert abs(optimizer._median[0] - truth[0]) / sigma < 4.0
 
 
 def test_scout_proposal_components_are_a_defensive_mixture():
